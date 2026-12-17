@@ -1,0 +1,77 @@
+{
+  "name": "kv-studio",
+  "version": "1.0.0",
+  "description": "KV Studio (By Kahan Vala) - Procedural Canvas, Project Tracker, 4K HDRI Studio & AI VEX Copilot Suite",
+  "main": "electron/main.js",
+  "author": "Kahan Vala",
+  "license": "MIT",
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:electron": "wait-on tcp:5173 && electron .",
+    "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
+    "build:db": "python scripts/build_compressed_1m_db.py",
+    "build:vite": "vite build",
+    "build": "vite build && electron-builder --win",
+    "package": "vite build && electron-builder --dir"
+  },
+  "build": {
+    "appId": "com.kahanvala.kvstudio",
+    "productName": "KV Studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "asarUnpack": [
+      "scripts/**/*",
+      "dist/hdris/**/*"
+    ],
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "scripts/**/*",
+      "build/icon.png",
+      "build/icon.ico"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "KV Studio",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeader": "build/installerHeader.bmp",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "shortcutName": "KV Studio",
+      "uninstallDisplayName": "KV Studio (By Kahan Vala)",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "artifactName": "KV Studio Setup.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.2",
+    "autoprefixer": "^10.6.1",
+    "concurrently": "^10.0.6",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.15.3",
+    "lucide-react": "^1.61.0",
+    "postcss": "^8.5.31",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.5",
+    "wait-on": "^9.5.1"
+  },
+  "dependencies": {
+    "sql.js": "^1.15.1"
+  }
+}

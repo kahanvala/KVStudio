@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs & installers (distributed via GitHub Releases)
+dist/
+release/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.zip
+*.7z
+
+# Large binary HDRI pack & prebuilt DB (bundled in Release installer; DB generated via npm run build:db)
+public/hdris/
+public/hdri_assets.json
+public/vex_library.db
+
+# Local runtime data, caches, and scratch files
+scratch/
+user_data/
+*.log
+.env
+.env.local
+latest_wrangle.vex
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

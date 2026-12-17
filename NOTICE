@@ -1,0 +1,55 @@
+KV Studio (Open-Source Community Edition)
+Copyright (c) 2026 Kahan Vala
+
+This software is released as open-source software under the MIT License (see LICENSE).
+
+===============================================================================
+1. PURPOSE & LAWFUL USE NOTICE
+===============================================================================
+KV Studio is an independent workflow productivity, visual node-planning,
+project tracking, and VEX reference tool built to help VFX, CG, and Houdini
+artists save time in their creative pipelines.
+
+- This project does NOT bypass, crack, modify, reverse-engineer, or circumvent
+  any licensing, DRM, authentication, or copy-protection mechanism of any
+  third-party software.
+- Communication with SideFX Houdini occurs exclusively through a user-initiated
+  local Python TCP bridge script (houdini_vex_gen_bridge.py on 127.0.0.1:1881)
+  using Houdini's standard Python Object Model (hou) or via standard OS
+  clipboard copy/paste.
+
+===============================================================================
+2. TRADEMARK & NON-AFFILIATION NOTICE
+===============================================================================
+- SideFX®, Houdini®, VEX, SOP, DOP, POP, CHOP, Karma, and .RAT are trademarks
+  or registered trademarks of Side Effects Software Inc.
+- YouTube, Vimeo, Dailymotion, Ollama, Windows, Electron, Chromium, React,
+  Vite, Tailwind CSS, SQL.js, and Lucide are trademarks of their respective
+  owners.
+- KV Studio and its author (Kahan Vala) are NOT affiliated with, endorsed by,
+  sponsored by, or officially connected with Side Effects Software Inc. or any
+  of the third-party platforms/projects referenced in the interface.
+- All third-party names are used solely for descriptive compatibility and
+  workflow identification.
+
+===============================================================================
+3. THIRD-PARTY OPEN-SOURCE SOFTWARE
+===============================================================================
+KV Studio incorporates open-source libraries including (but not limited to):
+- Electron (MIT License)
+- React & React DOM (MIT License)
+- Vite (MIT License)
+- Tailwind CSS (MIT License)
+- Lucide React (ISC License)
+- sql.js / SQLite (MIT / Public Domain)
+
+Please review the respective license files of those packages in node_modules
+or LICENSES.chromium.html when redistributing compiled builds.
+
+===============================================================================
+4. FIRST RELEASE (v1.0.0) STATUS & NO WARRANTY
+===============================================================================
+This is the initial v1.0.0 public release. It is provided strictly "AS IS",
+without warranties of any kind. Expect potential bugs, performance limitations,
+or incomplete features. Always maintain backups of your scene files (.hip),
+assets, and project data.

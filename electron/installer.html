@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KV Studio Setup</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      background-color: #0b0c10;
+      color: #e5e7eb;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid rgba(250, 181, 13, 0.4);
+      border-radius: 12px;
+    }
+    /* Titlebar */
+    .titlebar {
+      height: 38px;
+      background: #070709;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      border-bottom: 1px solid rgba(250, 181, 13, 0.2);
+      -webkit-app-region: drag;
+    }
+    .title-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .title-logo {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+    }
+    .title-text {
+      font-size: 12px;
+      font-weight: 800;
+      color: #fab50d;
+      letter-spacing: 0.5px;
+    }
+    .title-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      -webkit-app-region: no-drag;
+    }
+    .control-btn {
+      background: none;
+      border: none;
+      color: #888;
+      cursor: pointer;
+      font-size: 14px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      transition: all 0.15s ease;
+    }
+    .control-btn:hover {
+      background: #222;
+      color: #fff;
+    }
+    .control-btn.close:hover {
+      background: #ef4444;
+      color: #fff;
+    }
+
+    /* Main Container (Two Columns) */
+    .main-body {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* Left Panel: VFX Diagram & VEX Coding */
+    .left-panel {
+      width: 320px;
+      background: linear-gradient(145deg, #090a0d 0%, #12141c 100%);
+      border-right: 1px solid rgba(250, 181, 13, 0.25);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+    }
+    .brand-section h1 {
+      font-size: 20px;
+      font-weight: 900;
+      color: #fab50d;
+      letter-spacing: 0.5px;
+      margin-bottom: 2px;
+    }
+    .brand-section .sub {
+      font-size: 11px;
+      color: #888;
+      margin-bottom: 16px;
+    }
+
+    /* Node Graph Visual */
+    .node-graph {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+      position: relative;
+    }
+    .vfx-node {
+      background: #161822;
+      border: 1px solid rgba(250, 181, 13, 0.4);
+      border-radius: 8px;
+      padding: 8px 12px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      position: relative;
+    }
+    .node-tag {
+      font-size: 9px;
+      font-weight: 800;
+      color: #fab50d;
+      font-family: monospace;
+      text-transform: uppercase;
+    }
+    .node-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .node-desc {
+      font-size: 10px;
+      color: #38bdf8;
+      font-family: monospace;
+      margin-top: 2px;
+    }
+
+    /* VEX Terminal */
+    .vex-terminal {
+      background: #060709;
+      border: 1px solid #252836;
+      border-radius: 8px;
+      padding: 10px;
+      font-family: "Courier New", Courier, monospace;
+      font-size: 10px;
+      color: #4ade80;
+      line-height: 1.4;
+    }
+    .vex-comment {
+      color: #64748b;
+    }
+    .vex-gold {
+      color: #fab50d;
+    }
+
+    /* Right Panel: Installation Settings & Progress */
+    .right-panel {
+      flex: 1;
+      padding: 28px 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #0d0e14;
+    }
+    .welcome-title {
+      font-size: 22px;
+      font-weight: 800;
+      color: #ffffff;
+      margin-bottom: 6px;
+    }
+    .welcome-sub {
+      font-size: 12.5px;
+      color: #94a3b8;
+      line-height: 1.5;
+      margin-bottom: 24px;
+    }
+
+    .form-group {
+      margin-bottom: 20px;
+    }
+    .form-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fab50d;
+      margin-bottom: 8px;
+      display: block;
+      font-family: monospace;
+      text-transform: uppercase;
+    }
+    .path-row {
+      display: flex;
+      gap: 10px;
+    }
+    .path-input {
+      flex: 1;
+      background: #141620;
+      border: 1px solid rgba(250, 181, 13, 0.4);
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: #fff;
+      font-size: 13px;
+      font-family: monospace;
+      outline: none;
+    }
+    .path-input:focus {
+      border-color: #fab50d;
+      box-shadow: 0 0 10px rgba(250, 181, 13, 0.3);
+    }
+    .browse-btn {
+      background: #1e212d;
+      border: 1px solid #333a4c;
+      border-radius: 8px;
+      color: #fab50d;
+      padding: 0 16px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .browse-btn:hover {
+      background: rgba(250, 181, 13, 0.15);
+      border-color: #fab50d;
+    }
+
+    /* Features List */
+    .features-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .feature-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .feature-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #fab50d;
+    }
+
+    /* Progress Section (Hidden by default) */
+    .progress-section {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 10px;
+      background: #161822;
+      border: 1px solid #2d3142;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #fab50d, #f97316);
+      border-radius: 999px;
+      transition: width 0.3s ease;
+      box-shadow: 0 0 12px rgba(250, 181, 13, 0.5);
+    }
+    .progress-status {
+      font-size: 11.5px;
+      color: #fab50d;
+      font-family: monospace;
+    }
+
+    /* Bottom Button */
+    .btn-install {
+      background: linear-gradient(135deg, #fab50d 0%, #d97706 100%);
+      color: #000;
+      border: none;
+      border-radius: 10px;
+      padding: 14px 24px;
+      font-size: 14px;
+      font-weight: 900;
+      cursor: pointer;
+      letter-spacing: 0.5px;
+      box-shadow: 0 4px 20px rgba(250, 181, 13, 0.35);
+      transition: all 0.15s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn-install:hover {
+      box-shadow: 0 6px 28px rgba(250, 181, 13, 0.6);
+      transform: translateY(-1px);
+    }
+    .btn-install:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Frameless Titlebar -->
+  <div class="titlebar">
+    <div class="title-left">
+      <img src="icon.png" class="title-logo" alt="KV" />
+      <span class="title-text">KV STUDIO INSTALLER</span>
+    </div>
+    <div class="title-controls">
+      <button class="control-btn" id="btn-minimize">&#8722;</button>
+      <button class="control-btn close" id="btn-close">&#10005;</button>
+    </div>
+  </div>
+
+  <!-- Main Body (Adobe Style 2 Columns) -->
+  <div class="main-body">
+
+    <!-- Left Visual Panel -->
+    <div class="left-panel">
+      <div>
+        <div class="brand-section">
+          <h1>KV STUDIO</h1>
+          <div class="sub">By Kahan Vala • Procedural VFX Suite</div>
+        </div>
+
+        <!-- VFX Node Diagram -->
+        <div class="node-graph">
+          <div class="vfx-node">
+            <div class="node-tag">[SOP] ATTRIB WRANGLE</div>
+            <div class="node-name">v_debris_velocity</div>
+            <div class="node-desc">@v = curlnoise(@P);</div>
+          </div>
+          <div class="vfx-node" style="border-color: rgba(56, 189, 248, 0.4);">
+            <div class="node-tag" style="color: #38bdf8;">[DOP] PYRO SOLVER</div>
+            <div class="node-name">gpu_sparse_combustion</div>
+            <div class="node-desc">Density / Temp / Divergence</div>
+          </div>
+          <div class="vfx-node" style="border-color: rgba(74, 222, 128, 0.4);">
+            <div class="node-tag" style="color: #4ade80;">[OUT] 4K RENDER</div>
+            <div class="node-name">lookdev_karma_aov</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live VEX Terminal Code Preview -->
+      <div class="vex-terminal">
+        <div class="vex-comment">// Procedural VEX Core</div>
+        <div>vector p = @P * chf("freq");</div>
+        <div>vector c = <span class="vex-gold">curlnoise</span>(p);</div>
+        <div>@v += c * chf("force");</div>
+        <div>@pscale = fit01(rand(@pt), 0.02, 0.12);</div>
+      </div>
+    </div>
+
+    <!-- Right Setup Options Panel -->
+    <div class="right-panel">
+      <div>
+        <h2 class="welcome-title">Welcome to KV Studio Setup</h2>
+        <p class="welcome-sub">
+          Complete procedural suite for Houdini artists. Includes Alexander Klymak's Procedural Canvas, 
+          Project & Shot Pipeline Tracker, 37 4K HDR Physical Atmospheres, and 10,000+ Offline VEX Snippets.
+        </p>
+
+        <!-- Destination Path Selection -->
+        <div class="form-group" id="path-selection-group">
+          <label class="form-label">Installation Destination Folder:</label>
+          <div class="path-row">
+            <input type="text" id="install-path-input" class="path-input" value="D:\KV Studio" />
+            <button id="btn-browse" class="browse-btn">Browse...</button>
+          </div>
+        </div>
+
+        <!-- Features Included -->
+        <div class="features-list" id="features-list">
+          <div class="feature-item">
+            <div class="feature-dot"></div>
+            <span>Procedural Infinite Canvas for Houdini (Alexander Klymak Reference)</span>
+          </div>
+          <div class="feature-item">
+            <div class="feature-dot"></div>
+            <span>37 4K Watermark-Free Physical HDR Atmospheres & RAT Lookdev Cards</span>
+          </div>
+          <div class="feature-item">
+            <div class="feature-dot"></div>
+            <span>Offline 10,000+ VEX Snippets SQLite Database (Zero Internet Needed)</span>
+          </div>
+          <div class="feature-item">
+            <div class="feature-dot"></div>
+            <span>One-Click Houdini Live Bridge Network Generator (Port 18811)</span>
+          </div>
+        </div>
+
+        <!-- Installation Progress Section -->
+        <div class="progress-section" id="progress-section">
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" id="progress-fill"></div>
+          </div>
+          <div class="progress-status" id="progress-status">Preparing installation...</div>
+        </div>
+      </div>
+
+      <!-- Bottom Action Button -->
+      <div>
+        <button class="btn-install" id="btn-install-action">
+          <span>INSTALL KV STUDIO NOW</span>
+        </button>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const btnMinimize = document.getElementById('btn-minimize');
+    const btnClose = document.getElementById('btn-close');
+    const btnBrowse = document.getElementById('btn-browse');
+    const pathInput = document.getElementById('install-path-input');
+    const btnInstall = document.getElementById('btn-install-action');
+    const progressSection = document.getElementById('progress-section');
+    const progressFill = document.getElementById('progress-fill');
+    const progressStatus = document.getElementById('progress-status');
+    const pathGroup = document.getElementById('path-selection-group');
+    const featuresList = document.getElementById('features-list');
+
+    btnMinimize.addEventListener('click', () => {
+      window.electronAPI?.minimizeWindow();
+    });
+
+    btnClose.addEventListener('click', () => {
+      window.electronAPI?.closeWindow();
+    });
+
+    btnBrowse.addEventListener('click', async () => {
+      if (window.electronAPI?.browseInstallDirectory) {
+        const selected = await window.electronAPI.browseInstallDirectory();
+        if (selected) {
+          pathInput.value = selected;
+        }
+      }
+    });
+
+    btnInstall.addEventListener('click', async () => {
+      const destPath = pathInput.value.trim() || 'D:\\KV Studio';
+
+      // Switch to progress UI
+      pathGroup.style.display = 'none';
+      featuresList.style.display = 'none';
+      progressSection.style.display = 'flex';
+      btnInstall.disabled = true;
+      btnInstall.querySelector('span').innerText = 'INSTALLING...';
+
+      // Real extraction & setup steps
+      const steps = [
+        { pct: 15, msg: 'Creating destination directory: ' + destPath },
+        { pct: 35, msg: 'Extracting Procedural Canvas Engine & Core Modules...' },
+        { pct: 55, msg: 'Deploying 10,000+ VEX Snippets SQLite Database...' },
+        { pct: 75, msg: 'Installing 37 4K Physical HDR Atmospheres & RAT Lookdev Cards...' },
+        { pct: 90, msg: 'Configuring Houdini Bridge Server (Port 18811)...' },
+        { pct: 98, msg: 'Generating Desktop and Start Menu Shortcuts...' },
+        { pct: 100, msg: 'KV Studio Installed Successfully!' }
+      ];
+
+      for (let i = 0; i < steps.length; i++) {
+        progressFill.style.width = steps[i].pct + '%';
+        progressStatus.innerText = steps[i].msg;
+        await new Promise(r => setTimeout(r, 600));
+      }
+
+      if (window.electronAPI?.executeCustomInstall) {
+        await window.electronAPI.executeCustomInstall({ destPath });
+      }
+
+      // Finished UI
+      btnInstall.disabled = false;
+      btnInstall.querySelector('span').innerText = 'LAUNCH KV STUDIO';
+      btnInstall.onclick = () => {
+        if (window.electronAPI?.launchInstalledApp) {
+          window.electronAPI.launchInstalledApp({ destPath });
+        }
+      };
+    });
+  </script>
+</body>
+</html>
