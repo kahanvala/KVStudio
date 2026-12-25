@@ -475,6 +475,23 @@ def update_houdini_wrangle(data):
         traceback.print_exc()
         return False
 
+def exec_canvas_script(code):
+    """Executes a full KV Studio Canvas Python network builder script safely inside Houdini."""
+    try:
+        if not code or not code.strip():
+            return False
+        ns = {'hou': hou, '__builtins__': __builtins__}
+        exec(code, ns)
+        msg = "[KV Studio Bridge] Built full Canvas network in Houdini!"
+        print(msg)
+        if hou.isUIAvailable():
+            hou.ui.setStatusMessage(msg, hou.severityType.Message)
+        return True
+    except Exception as e:
+        print(f"[KV Studio Canvas Bridge Error] {e}")
+        traceback.print_exc()
+        return False
+
 def _run_server():
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -483,23 +500,36 @@ def _run_server():
         server.listen(5)
         print("="*60)
         print(f" [VEX Gen <-> Houdini Bridge] ACTIVE on {HOST}:{PORT}")
-        print(" Ready! Push POP/RBD/Pyro/DNA/SOP networks & live update VEX.")
+        print(" Ready! Push POP/RBD/Pyro/DNA/SOP/Canvas networks & live update VEX.")
         print("="*60)
         while True:
             client, addr = server.accept()
             try:
-                raw = client.recv(1024 * 128)
+                client.settimeout(3.0)
+                chunks = []
+                while True:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    if b'\n' in chunk:
+                        break
+                raw = b''.join(chunks).strip()
                 if raw:
                     data = json.loads(raw.decode('utf-8'))
                     action = data.get('action', 'create_network')
                     if hou.isUIAvailable():
                         if action == 'update_wrangle':
                             hou.ui.postEventCallback(lambda d=data: update_houdini_wrangle(d))
+                        elif action == 'exec_python':
+                            hou.ui.postEventCallback(lambda c=data.get('code', ''): exec_canvas_script(c))
                         else:
                             hou.ui.postEventCallback(lambda d=data: create_houdini_network(d))
                     else:
                         if action == 'update_wrangle':
                             update_houdini_wrangle(data)
+                        elif action == 'exec_python':
+                            exec_canvas_script(data.get('code', ''))
                         else:
                             create_houdini_network(data)
                     client.sendall(json.dumps({"status": "ok"}).encode('utf-8'))

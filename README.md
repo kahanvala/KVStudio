@@ -18,14 +18,16 @@ KV Studio is a free, open-source desktop workspace built for **Houdini, VFX, CG,
 ### 1. KV Studio Canvas (Infinite Procedural Node & Reference Board)
 - Browser-style multi-tab interface (`+` to open extra Canvas, Tracker, VEX, HDRI, or AI Generator tabs).
 - **SOP / DOP / POP Wrangle Nodes**: Wire outputs to inputs, change node accent colors, customize wire colors, select/delete wires, and inspect code.
+- **8-Direction Resizing & Magnetic Backdrop Snap**: Resize any node, backdrop container, or reference card from all 8 edges/corners. Dragging any node near a Backdrop Container highlights a magnetic snap zone and locks the node cleanly inside; moving the backdrop moves all contained nodes together.
 - **8 Built-In Creative & Pipeline Nodes**:
-  - **Sketch Pen Node**: Freehand drawing pad with color, stroke styles, and thickness controls.
-  - **Link Embed Node**: Responsive embedded video reference player (YouTube, Vimeo, Dailymotion URLs).
-  - **File Embed Node**: Pin local VFX pipeline assets (`.hip`, `.obj`, `.blend`, `.hdr`, `.rat`, `.mp4`, `.mkv`, `.mov`, `.pdf`, `.txt`, `.wav`, `.mp3`, etc.) with quick launch in your default app.
-  - **Paint Board Node**: Drawing pad with pencil, brush, and eraser tools.
-  - **Solid Shapes & Outline Shapes Nodes**: Circle, Square, Arrow, Line, Triangle, Star, and Hexagon (filled or wireframe outline).
-  - **Rich Notes Node**: Formatted notes with font family, size, bold, underline, strikethrough, and alignment.
-  - **Backdrop Container Node**: Resizable, color-customizable grouping frame with editable titles—dragging the container moves all nodes inside it together.
+  - **Sketch Pen Node**: Interactive HTML5 drawing pad (`Pen`, `Neon`, `Chalk`, `Dash`, `Erase`) with custom colors, thickness slider, undo, clear, and PNG snapshot export.
+  - **Link Embed Node**: Supports **YouTube** (watch, shorts, live, `youtu.be`), **Vimeo**, **Dailymotion**, **X (Twitter)**, **LinkedIn**, **Instagram**, **TikTok**, **ArtStation**, **Behance**, **GitHub**, and general URLs with embedded player / rich preview cards and browser launch.
+  - **File Embed Node**: Native file picker & drag-and-drop for local VFX pipeline assets (`.hip`, `.bgeo`, `.obj`, `.fbx`, `.abc`, `.usd`, `.blend`, `.hdr`, `.rat`, `.mp4`, `.mkv`, `.mov`, `.pdf`, `.txt`, `.wav`, `.mp3`, etc.) with inline previews and **"Open App"** launcher.
+  - **Paint Board Node**: Interactive painting canvas (`Pencil`, `Brush`, `Spray`, `Marker`, `Eraser`) with custom colors, brush size, alpha/opacity slider, undo, clear, and PNG export.
+  - **Solid Shapes & Outline Shapes Nodes**: `Circle`, `Square`, `Triangle`, `Hexagon`, `Star`, `Diamond`, `Arrow`, and `Line` (filled or wireframe outline with color & stroke-width controls).
+  - **Rich Notes Node**: Formatted notes with font family, size, color, bold, underline, strikethrough, and alignment.
+  - **Backdrop Container Node**: Resizable, color-customizable grouping frame with editable titles and magnetic node snapping.
+- **Full Houdini Canvas Push & Parameter Window UI**: Clicking **Push to Houdini** exports ALL canvas nodes (wrangles, sketches, paints, shapes, outlines, notes + `hou.StickyNote`, links, files), Backdrop Containers (`hou.NetworkBox`), and wires into `/obj/kv_canvas_network`. Every KV Studio node inside Houdini includes a custom **`KV Studio Window`** Parameter Interface (`ParmTemplateGroup`) directly inside Houdini's Parameter Window with interactive Qt preview/drawing/shape/file/link actions.
 - **Priority & Department Signal Badges**: Tag any node with status/department signals (`Critical`, `High`, `Medium`, `Low`, `Error`, `For Director`, `For Producer`, `For Editor`, `For VFX Artist`, `For CG Artist`, `For Animators`, `For Coloring Dept`, `For Rigging Dept`).
 - **Clipboard Image Paste**: Paste reference screenshots (`Ctrl + V`) directly onto the board.
 

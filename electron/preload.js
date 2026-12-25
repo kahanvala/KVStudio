@@ -28,12 +28,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exportHdriDialog: (sourcePath) => ipcRenderer.invoke('export-hdri-dialog', sourcePath),
   exportRatDialog: (sourcePath) => ipcRenderer.invoke('export-rat-dialog', sourcePath),
 
-  // File system & Clipboard
+  // File system, External Apps & Media Link Previews
   getDatabaseBuffer: () => ipcRenderer.invoke('read-database-file'),
   getWasmBuffer: () => ipcRenderer.invoke('read-wasm-file'),
   saveUserSnippets: (data) => ipcRenderer.invoke('save-user-snippets', data),
   loadUserSnippets: () => ipcRenderer.invoke('load-user-snippets'),
   copyToClipboard: (text) => ipcRenderer.invoke('copy-to-clipboard', text),
+  selectLocalFile: () => ipcRenderer.invoke('select-local-file'),
+  inspectLocalFilePath: (filePath) => ipcRenderer.invoke('inspect-local-file-path', filePath),
+  openPathExternal: (filePath) => ipcRenderer.invoke('open-path-external', filePath),
+  openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
+  fetchLinkMetadata: (url) => ipcRenderer.invoke('fetch-link-metadata', url),
+  getEmbedServerUrl: () => ipcRenderer.invoke('get-embed-server-url'),
 
   // Custom Adobe-Style Installer
   browseInstallDirectory: () => ipcRenderer.invoke('browse-install-directory'),

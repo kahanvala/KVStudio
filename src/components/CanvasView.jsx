@@ -53,6 +53,77 @@ import {
   Volume2,
   FolderOpen,
 } from 'lucide-react';
+import {
+  ResizeHandles,
+  InteractiveDrawingPad,
+  ShapeNodeContent,
+  LinkEmbedNodeContent,
+  FileEmbedNodeContent,
+  NotesNodeContent,
+} from './CanvasNodeWidgets';
+import { buildHoudiniCanvasScript } from '../services/houdiniCanvasExporter';
+
+function getDefaultNodeDimensions(nodeType = 'wrangle') {
+  switch (nodeType) {
+    case 'sketch_pen':
+      return { width: 340, height: 290 };
+    case 'paint':
+      return { width: 350, height: 310 };
+    case 'link_embed':
+      return { width: 360, height: 320 };
+    case 'file_embed':
+      return { width: 310, height: 230 };
+    case 'shapes':
+    case 'outline':
+      return { width: 260, height: 260 };
+    case 'notes':
+      return { width: 290, height: 230 };
+    default:
+      return { width: 270, height: 170 };
+  }
+}
+
+const SNAP_MARGIN = 40;
+const SNAP_HEADER_PAD = 46;
+const SNAP_EDGE_PAD = 18;
+
+function findMagneticBackdrop(nx, ny, nw, nh, backdropList) {
+  const cx = nx + nw / 2;
+  const cy = ny + nh / 2;
+  let bestBd = null;
+  let bestDist = Infinity;
+
+  for (const bd of backdropList) {
+    const withinX = nx + nw >= bd.x - SNAP_MARGIN && nx <= bd.x + bd.width + SNAP_MARGIN;
+    const withinY = ny + nh >= bd.y - SNAP_MARGIN && ny <= bd.y + bd.height + SNAP_MARGIN;
+    if (withinX && withinY) {
+      const bx = bd.x + bd.width / 2;
+      const by = bd.y + bd.height / 2;
+      const dist = Math.hypot(cx - bx, cy - by);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestBd = bd;
+      }
+    }
+  }
+  return bestBd;
+}
+
+function snapNodeInsideBackdrop(nx, ny, nw, nh, bd) {
+  const effW = Math.max(bd.width, nw + SNAP_EDGE_PAD * 2);
+  const effH = Math.max(bd.height, nh + SNAP_HEADER_PAD + SNAP_EDGE_PAD);
+  const minX = bd.x + SNAP_EDGE_PAD;
+  const maxX = bd.x + effW - nw - SNAP_EDGE_PAD;
+  const minY = bd.y + SNAP_HEADER_PAD;
+  const maxY = bd.y + effH - nh - SNAP_EDGE_PAD;
+
+  return {
+    x: Math.min(Math.max(nx, minX), maxX),
+    y: Math.min(Math.max(ny, minY), maxY),
+    expandedWidth: effW,
+    expandedHeight: effH,
+  };
+}
 
 // Department and Priority Signal Options
 const SIGNAL_OPTIONS = [
@@ -164,6 +235,9 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
 
   // Interaction State
   const [draggingEntity, setDraggingEntity] = useState(null);
+  const [resizingEntity, setResizingEntity] = useState(null);
+  const [magneticTargetBdId, setMagneticTargetBdId] = useState(null);
+  const [embedServerUrl, setEmbedServerUrl] = useState('');
   const [connectingFrom, setConnectingFrom] = useState(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [selectedEntity, setSelectedEntity] = useState(null); // { type: 'node'|'wire'|'ref'|'sticky'|'bd', id }
@@ -171,6 +245,42 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const [activeColorMenuEntity, setActiveColorMenuEntity] = useState(null); // { type: 'node'|'wire', id }
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (window.electronAPI?.getEmbedServerUrl) {
+      window.electronAPI.getEmbedServerUrl().then((url) => {
+        if (url) setEmbedServerUrl(url);
+      });
+    }
+  }, []);
+
+  const updateNodeCustomData = useCallback((nodeId, patch) => {
+    setNodes((prev) =>
+      prev.map((node) =>
+        node.id === nodeId ? { ...node, customData: { ...(node.customData || {}), ...patch } } : node
+      )
+    );
+  }, []);
+
+  const startResize = useCallback(
+    (type, id, dir, origX, origY, origW, origH, e) => {
+      e.stopPropagation();
+      pushUndo();
+      const world = screenToWorld(e.clientX, e.clientY);
+      setResizingEntity({
+        type,
+        id,
+        dir,
+        startWorldX: world.x,
+        startWorldY: world.y,
+        origX,
+        origY,
+        origW,
+        origH,
+      });
+    },
+    [pushUndo, screenToWorld]
+  );
 
   // History stack for Undo / Redo
   const [undoStack, setUndoStack] = useState([]);
@@ -413,6 +523,41 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       return;
     }
 
+    // 8-Direction Resizing
+    if (resizingEntity) {
+      const world = screenToWorld(e.clientX, e.clientY);
+      const dx = world.x - resizingEntity.startWorldX;
+      const dy = world.y - resizingEntity.startWorldY;
+      const { dir, origX, origY, origW, origH, type, id } = resizingEntity;
+
+      const minW = type === 'backdrop' ? 240 : 190;
+      const minH = type === 'backdrop' ? 160 : 130;
+
+      let nx = origX;
+      let ny = origY;
+      let nw = origW;
+      let nh = origH;
+
+      if (dir.includes('e')) nw = Math.max(minW, origW + dx);
+      if (dir.includes('s')) nh = Math.max(minH, origH + dy);
+      if (dir.includes('w')) {
+        const appliedDx = Math.min(origW - minW, dx);
+        nx = origX + appliedDx;
+        nw = origW - appliedDx;
+      }
+      if (dir.includes('n')) {
+        const appliedDy = Math.min(origH - minH, dy);
+        ny = origY + appliedDy;
+        nh = origH - appliedDy;
+      }
+
+      const applyGeom = (item) => (item.id === id ? { ...item, x: nx, y: ny, width: nw, height: nh } : item);
+      if (type === 'node') setNodes((prev) => prev.map(applyGeom));
+      else if (type === 'backdrop') setBackdrops((prev) => prev.map(applyGeom));
+      else if (type === 'ref') setReferences((prev) => prev.map(applyGeom));
+      return;
+    }
+
     // Entity Dragging
     if (draggingEntity) {
       const world = screenToWorld(e.clientX, e.clientY);
@@ -420,27 +565,51 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       const ny = world.y - draggingEntity.offsetY;
 
       if (draggingEntity.type === 'node') {
-        setNodes((prev) => prev.map((n) => (n.id === draggingEntity.id ? { ...n, x: nx, y: ny } : n)));
+        const draggedNode = nodes.find((n) => n.id === draggingEntity.id);
+        const nw = draggedNode?.width || 270;
+        const nh = draggedNode?.height || getDefaultNodeDimensions(draggedNode?.nodeType).height;
+        const targetBd = findMagneticBackdrop(nx, ny, nw, nh, backdrops);
+        setMagneticTargetBdId(targetBd ? targetBd.id : null);
+
+        // Gentle magnetic edge attraction when node touches backdrop margin
+        let finalX = nx;
+        let finalY = ny;
+        if (targetBd) {
+          const snapped = snapNodeInsideBackdrop(nx, ny, nw, nh, targetBd);
+          // Blend pull near boundary so user feels magnetic snap while still able to drag away
+          const centerX = nx + nw / 2;
+          const centerY = ny + nh / 2;
+          const insideBd =
+            centerX >= targetBd.x &&
+            centerX <= targetBd.x + targetBd.width &&
+            centerY >= targetBd.y &&
+            centerY <= targetBd.y + targetBd.height;
+          if (insideBd) {
+            finalX = snapped.x;
+            finalY = snapped.y;
+          } else {
+            finalX = nx + (snapped.x - nx) * 0.32;
+            finalY = ny + (snapped.y - ny) * 0.32;
+          }
+        }
+        setNodes((prev) => prev.map((n) => (n.id === draggingEntity.id ? { ...n, x: finalX, y: finalY } : n)));
       } else if (draggingEntity.type === 'ref') {
         setReferences((prev) => prev.map((r) => (r.id === draggingEntity.id ? { ...r, x: nx, y: ny } : r)));
       } else if (draggingEntity.type === 'sticky') {
         setStickies((prev) => prev.map((s) => (s.id === draggingEntity.id ? { ...s, x: nx, y: ny } : s)));
       } else if (draggingEntity.type === 'backdrop') {
-        // Container feature: Move all nodes inside this backdrop together!
-        const bd = backdrops.find((b) => b.id === draggingEntity.id);
-        if (bd) {
-          const deltaX = nx - bd.x;
-          const deltaY = ny - bd.y;
+        const totalDx = nx - draggingEntity.origX;
+        const totalDy = ny - draggingEntity.origY;
 
-          // Update backdrop position
-          setBackdrops((prev) => prev.map((b) => (b.id === bd.id ? { ...b, x: nx, y: ny } : b)));
+        setBackdrops((prev) => prev.map((b) => (b.id === draggingEntity.id ? { ...b, x: nx, y: ny } : b)));
 
-          // Check which nodes were inside the backdrop at start of drag and move them along
-          if (draggingEntity.containedNodeIds && draggingEntity.containedNodeIds.length > 0) {
-            setNodes((prev) =>
-              prev.map((n) => (draggingEntity.containedNodeIds.includes(n.id) ? { ...n, x: n.x + deltaX, y: n.y + deltaY } : n))
-            );
-          }
+        if (draggingEntity.origNodePositions) {
+          setNodes((prev) =>
+            prev.map((n) => {
+              const origPos = draggingEntity.origNodePositions[n.id];
+              return origPos ? { ...n, x: origPos.x + totalDx, y: origPos.y + totalDy } : n;
+            })
+          );
         }
       }
       return;
@@ -458,6 +627,30 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
 
   const handleMouseUp = () => {
     setIsPanning(false);
+    setResizingEntity(null);
+
+    // Magnetic Snap Lock-in on Drop inside/near Backdrop Container
+    if (draggingEntity?.type === 'node' && magneticTargetBdId) {
+      const targetBd = backdrops.find((b) => b.id === magneticTargetBdId);
+      const draggedNode = nodes.find((n) => n.id === draggingEntity.id);
+      if (targetBd && draggedNode) {
+        const nw = draggedNode.width || 270;
+        const nh = draggedNode.height || getDefaultNodeDimensions(draggedNode.nodeType).height;
+        const snapped = snapNodeInsideBackdrop(draggedNode.x, draggedNode.y, nw, nh, targetBd);
+        setNodes((prev) =>
+          prev.map((n) => (n.id === draggedNode.id ? { ...n, x: snapped.x, y: snapped.y } : n))
+        );
+        if (snapped.expandedWidth > targetBd.width || snapped.expandedHeight > targetBd.height) {
+          setBackdrops((prev) =>
+            prev.map((b) =>
+              b.id === targetBd.id ? { ...b, width: snapped.expandedWidth, height: snapped.expandedHeight } : b
+            )
+          );
+        }
+      }
+    }
+
+    setMagneticTargetBdId(null);
     setDraggingEntity(null);
 
     if (connectingFrom) {
@@ -507,6 +700,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const spawnNode = (config) => {
     pushUndo();
     const world = screenToWorld(mousePos.x || window.innerWidth / 2, mousePos.y || window.innerHeight / 2);
+    const defaults = getDefaultNodeDimensions(config.nodeType || 'wrangle');
     const newNode = {
       id: `node_${Date.now()}`,
       title: config.title || 'custom_node',
@@ -514,12 +708,12 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       nodeType: config.nodeType || 'wrangle',
       x: world.x - 100,
       y: world.y - 60,
-      width: config.width || 280,
+      width: config.width || defaults.width,
+      height: config.height || defaults.height,
       color: config.color || '#fab50d',
       signal: config.signal || 'none',
       code: config.code || '',
       flags: { display: true, bypass: false, template: false },
-      // Custom node data payloads
       customData: config.customData || {},
     };
     setNodes((prev) => [...prev, newNode]);
@@ -544,45 +738,38 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
     if (showToast) showToast('Created grouping container backdrop!', 'success');
   };
 
-  // Push Canvas Network to Live Houdini Session
+  // Push ENTIRE Canvas Network (All Node Types, Containers, Wires, Parameter UI) to Houdini
   const handlePushToHoudini = async () => {
-    if (showToast) showToast('Synthesizing Python network for Houdini Bridge (Port 18811)...', 'info');
+    if (showToast) showToast('Synthesizing full KV Studio Python network for Houdini (Port 1881)...', 'info');
 
-    let pyScript = `import hou\nobj = hou.node('/obj')\ngeo = obj.createNode('geo', 'kv_canvas_network')\ngeo.moveToGoodPosition()\nnode_map = {}\n`;
-
-    nodes
-      .filter((n) => n.nodeType === 'wrangle')
-      .forEach((n) => {
-        pyScript += `\n# Node: ${n.title}\n`;
-        pyScript += `w = geo.createNode('attribwrangle', '${n.title.replace(/[^a-zA-Z0-9_]/g, '_')}')\n`;
-        pyScript += `w.parm('snippet').set('''${(n.code || '').replace(/'''/g, "\\'\\'\\'")}''')\n`;
-        pyScript += `w.setPosition(hou.Vector2(${Math.round(n.x / 80)}, -${Math.round(n.y / 80)}))\n`;
-        if (n.flags?.display) pyScript += `w.setDisplayFlag(True)\nw.setRenderFlag(True)\n`;
-        if (n.flags?.bypass) pyScript += `w.bypass(True)\n`;
-        pyScript += `node_map['${n.id}'] = w\n`;
-      });
-
-    connections.forEach((c) => {
-      pyScript += `if '${c.fromNode}' in node_map and '${c.toNode}' in node_map:\n`;
-      pyScript += `    node_map['${c.toNode}'].setInput(0, node_map['${c.fromNode}'])\n`;
-    });
+    const pyScript = buildHoudiniCanvasScript({ nodes, connections, backdrops, stickies });
 
     try {
+      if (window.electronAPI?.copyToClipboard) {
+        await window.electronAPI.copyToClipboard(pyScript);
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(pyScript);
+      }
+
       if (window.electronAPI?.pushToHoudini) {
-        const res = await window.electronAPI.pushToHoudini(pyScript);
+        const res = await window.electronAPI.pushToHoudini({
+          action: 'exec_python',
+          code: pyScript,
+          title: 'kv_canvas_network',
+        });
         if (res && res.success) {
-          if (showToast) showToast('Network generated in live Houdini /obj session!', 'success');
+          if (showToast) showToast('Generated full Canvas network & Parameter Window UI inside Houdini /obj/!', 'success');
         } else {
-          navigator.clipboard.writeText(pyScript);
-          if (showToast) showToast('Copied Python network script to clipboard! (Port 18811 standby)', 'info');
+          if (showToast) showToast('Copied full Houdini Python script (ALL nodes & containers) to clipboard! Paste in Houdini Python Shell.', 'info');
         }
       } else {
-        navigator.clipboard.writeText(pyScript);
-        if (showToast) showToast('Copied Python network script to clipboard!', 'info');
+        if (showToast) showToast('Copied full Houdini Python script (ALL nodes & containers) to clipboard!', 'info');
       }
     } catch (e) {
-      navigator.clipboard.writeText(pyScript);
-      if (showToast) showToast('Copied Python network script to clipboard!', 'info');
+      try {
+        navigator.clipboard.writeText(pyScript);
+      } catch {}
+      if (showToast) showToast('Copied full Houdini Python script to clipboard!', 'info');
     }
   };
 
@@ -730,9 +917,10 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'sketch_pen_pad',
               category: 'DRAW',
               nodeType: 'sketch_pen',
-              width: 320,
+              width: 340,
+              height: 290,
               color: '#38bdf8',
-              customData: { color: '#fab50d', strokeStyle: 'smooth', thickness: 3 },
+              customData: { tool: 'smooth', color: '#fab50d', thickness: 3, strokes: [] },
             })
           }
           title="Add Sketch Pen Node (Color, Stroke, Thickness)"
@@ -760,12 +948,13 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'link_embed_player',
               category: 'MEDIA',
               nodeType: 'link_embed',
-              width: 340,
+              width: 360,
+              height: 320,
               color: '#ec4899',
-              customData: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+              customData: { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', viewMode: 'player' },
             })
           }
-          title="Add Link Embed Node (YouTube, Vimeo, Dailymotion)"
+          title="Add Link Embed Node (YouTube, X, LinkedIn, Instagram, Vimeo, Dailymotion)"
           style={{
             padding: '6px 10px',
             borderRadius: 8,
@@ -790,9 +979,10 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'file_asset_embed',
               category: 'FILE',
               nodeType: 'file_embed',
-              width: 300,
+              width: 310,
+              height: 230,
               color: '#a855f7',
-              customData: { fileName: 'simulation_cache.bgeo.sc', ext: 'bgeo', size: '42.8 MB' },
+              customData: { fileName: '', filePath: '', ext: '', sizeFormatted: '' },
             })
           }
           title="Add File Embed Node (VFX Assets, OBJ, HIP, RAT, HDR, Video, Audio)"
@@ -820,9 +1010,10 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'paint_board',
               category: 'PAINT',
               nodeType: 'paint',
-              width: 320,
+              width: 350,
+              height: 310,
               color: '#f59e0b',
-              customData: {},
+              customData: { tool: 'brush', color: '#f59e0b', thickness: 6, opacity: 1.0, strokes: [] },
             })
           }
           title="Add Paint Drawing Node"
@@ -850,7 +1041,8 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'shape_solid',
               category: 'SHAPE',
               nodeType: 'shapes',
-              width: 200,
+              width: 260,
+              height: 260,
               color: '#10b981',
               customData: { shape: 'circle', color: '#fab50d' },
             })
@@ -880,9 +1072,10 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               title: 'shape_outline',
               category: 'OUTLINE',
               nodeType: 'outline',
-              width: 200,
+              width: 260,
+              height: 260,
               color: '#06b6d4',
-              customData: { shape: 'square', strokeColor: '#38bdf8', strokeWidth: 3 },
+              customData: { shape: 'hexagon', strokeColor: '#06b6d4', strokeWidth: 4 },
             })
           }
           title="Add Outline Wireframe Shape Node"
@@ -1190,9 +1383,10 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
           left: 0,
         }}
       >
-        {/* Layer 0: Backdrops (Grouping Containers) */}
+        {/* Layer 0: Backdrops (Grouping Containers with 8-way resize & Magnetic Snap) */}
         {backdrops.map((bd) => {
           const isSelected = selectedEntity?.id === bd.id;
+          const isMagnetic = magneticTargetBdId === bd.id;
           return (
             <div
               key={bd.id}
@@ -1205,17 +1399,26 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 setSelectedEntity({ type: 'backdrop', id: bd.id });
                 const world = screenToWorld(e.clientX, e.clientY);
 
-                // Container Feature: Detect all nodes currently inside this backdrop
-                const contained = nodes
-                  .filter((n) => n.x >= bd.x && n.x + n.width <= bd.x + bd.width && n.y >= bd.y && n.y + 160 <= bd.y + bd.height)
-                  .map((n) => n.id);
+                // Detect all nodes whose centers are inside this backdrop and store original coords
+                const origNodePositions = {};
+                nodes.forEach((n) => {
+                  const nw = n.width || 270;
+                  const nh = n.height || getDefaultNodeDimensions(n.nodeType).height;
+                  const cx = n.x + nw / 2;
+                  const cy = n.y + nh / 2;
+                  if (cx >= bd.x && cx <= bd.x + bd.width && cy >= bd.y && cy <= bd.y + bd.height) {
+                    origNodePositions[n.id] = { x: n.x, y: n.y };
+                  }
+                });
 
                 setDraggingEntity({
                   type: 'backdrop',
                   id: bd.id,
+                  origX: bd.x,
+                  origY: bd.y,
                   offsetX: world.x - bd.x,
                   offsetY: world.y - bd.y,
-                  containedNodeIds: contained,
+                  origNodePositions,
                 });
               }}
               style={{
@@ -1224,14 +1427,46 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 top: bd.y,
                 width: bd.width,
                 height: bd.height,
-                backgroundColor: bd.color,
-                border: isSelected ? '2px dashed #fab50d' : '1.5px dashed rgba(250, 181, 13, 0.45)',
+                backgroundColor: isMagnetic ? 'rgba(56, 189, 248, 0.12)' : bd.color,
+                border: isMagnetic
+                  ? '2.5px dashed #38bdf8'
+                  : isSelected
+                  ? '2px dashed #fab50d'
+                  : '1.5px dashed rgba(250, 181, 13, 0.45)',
                 borderRadius: 16,
                 padding: 12,
                 zIndex: 1,
-                boxShadow: isSelected ? '0 0 25px rgba(250, 181, 13, 0.25)' : 'none',
+                transition: 'border-color 0.12s ease, box-shadow 0.12s ease',
+                boxShadow: isMagnetic
+                  ? '0 0 32px rgba(56, 189, 248, 0.4)'
+                  : isSelected
+                  ? '0 0 25px rgba(250, 181, 13, 0.25)'
+                  : 'none',
               }}
             >
+              <ResizeHandles
+                accentColor={isMagnetic ? '#38bdf8' : '#fab50d'}
+                onStartResize={(dir, e) => startResize('backdrop', bd.id, dir, bd.x, bd.y, bd.width, bd.height, e)}
+              />
+              {isMagnetic && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: -12,
+                    right: 16,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    backgroundColor: '#38bdf8',
+                    color: '#000',
+                    fontSize: 9.5,
+                    fontWeight: 900,
+                    fontFamily: 'var(--font-mono)',
+                    boxShadow: '0 0 12px rgba(56,189,248,0.7)',
+                  }}
+                >
+                  MAGNETIC SNAP READY
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <input
                   type="text"
@@ -1306,8 +1541,9 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
             const to = nodes.find((n) => n.id === conn.toNode);
             if (!from || !to) return null;
 
+            const fromH = from.height || getDefaultNodeDimensions(from.nodeType).height;
             const x1 = from.x + from.width / 2;
-            const y1 = from.y + 110;
+            const y1 = from.y + fromH;
             const x2 = to.x + to.width / 2;
             const y2 = to.y;
 
@@ -1435,69 +1671,94 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
           )}
         </svg>
 
-        {/* Layer 3: Pinned Reference Cards (PureRef style) */}
-        {references.map((ref) => (
-          <div
-            key={ref.id}
-            onClick={(e) => {
-              e.stopPropagation();
-              setSelectedEntity({ type: 'ref', id: ref.id });
-            }}
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setSelectedEntity({ type: 'ref', id: ref.id });
-              const world = screenToWorld(e.clientX, e.clientY);
-              setDraggingEntity({ type: 'ref', id: ref.id, offsetX: world.x - ref.x, offsetY: world.y - ref.y });
-            }}
-            style={{
-              position: 'absolute',
-              left: ref.x,
-              top: ref.y,
-              width: ref.width,
-              backgroundColor: '#111114',
-              border: selectedEntity?.id === ref.id ? '2px solid #fab50d' : '1.5px solid rgba(250, 181, 13, 0.35)',
-              borderRadius: 10,
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.7)',
-              zIndex: 20,
-              overflow: 'hidden',
-              opacity: ref.opacity || 1.0,
-            }}
-          >
+        {/* Layer 3: Pinned Reference Cards (PureRef style, 8-way resizable) */}
+        {references.map((ref) => {
+          const rw = ref.width || 340;
+          const rh = ref.height || 220;
+          return (
             <div
+              key={ref.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedEntity({ type: 'ref', id: ref.id });
+              }}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                setSelectedEntity({ type: 'ref', id: ref.id });
+                const world = screenToWorld(e.clientX, e.clientY);
+                setDraggingEntity({ type: 'ref', id: ref.id, offsetX: world.x - ref.x, offsetY: world.y - ref.y });
+              }}
               style={{
+                position: 'absolute',
+                left: ref.x,
+                top: ref.y,
+                width: rw,
+                height: rh,
+                backgroundColor: '#111114',
+                border: selectedEntity?.id === ref.id ? '2px solid #fab50d' : '1.5px solid rgba(250, 181, 13, 0.35)',
+                borderRadius: 10,
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.7)',
+                zIndex: 20,
+                overflow: 'visible',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '4px 8px',
-                backgroundColor: '#18181c',
-                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-                cursor: 'grab',
+                flexDirection: 'column',
+                opacity: ref.opacity || 1.0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <ImageIcon style={{ width: 12, height: 12, color: '#fab50d' }} />
-                <span style={{ fontSize: 10.5, fontWeight: 700, color: '#e5e7eb' }}>{ref.title}</span>
-              </div>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  pushUndo();
-                  setReferences((prev) => prev.filter((r) => r.id !== ref.id));
+              <ResizeHandles
+                accentColor="#fab50d"
+                onStartResize={(dir, e) => startResize('ref', ref.id, dir, ref.x, ref.y, rw, rh, e)}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  width: '100%',
+                  height: '100%',
+                  borderRadius: 9,
+                  overflow: 'hidden',
                 }}
-                style={{ background: 'none', border: 'none', color: '#666', cursor: 'pointer' }}
               >
-                <Trash2 style={{ width: 12, height: 12 }} />
-              </button>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '4px 8px',
+                    backgroundColor: '#18181c',
+                    borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                    cursor: 'grab',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <ImageIcon style={{ width: 12, height: 12, color: '#fab50d' }} />
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: '#e5e7eb' }}>{ref.title}</span>
+                  </div>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      pushUndo();
+                      setReferences((prev) => prev.filter((r) => r.id !== ref.id));
+                    }}
+                    style={{ background: 'none', border: 'none', color: '#666', cursor: 'pointer' }}
+                  >
+                    <Trash2 style={{ width: 12, height: 12 }} />
+                  </button>
+                </div>
+                <img src={ref.src} alt={ref.title} style={{ width: '100%', flex: 1, minHeight: 0, objectFit: 'contain', display: 'block', backgroundColor: '#000' }} draggable={false} />
+              </div>
             </div>
-            <img src={ref.src} alt={ref.title} style={{ width: '100%', height: 'auto', display: 'block' }} draggable={false} />
-          </div>
-        ))}
+          );
+        })}
 
-        {/* Layer 4: All Procedural Nodes (Wrangle, Sketch Pen, Link Embed, File Embed, Paint, Shapes, Outline, Notes) */}
+        {/* Layer 4: All Procedural Nodes (8-way Resizable + Interactive Widgets) */}
         {nodes.map((n) => {
           const isSelected = selectedEntity?.id === n.id;
           const signalInfo = SIGNAL_OPTIONS.find((s) => s.id === n.signal) || SIGNAL_OPTIONS[0];
           const SignalIcon = signalInfo.icon;
+          const defaults = getDefaultNodeDimensions(n.nodeType);
+          const nw = n.width || defaults.width;
+          const nh = n.height || defaults.height;
 
           return (
             <div
@@ -1516,15 +1777,24 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 position: 'absolute',
                 left: n.x,
                 top: n.y,
-                width: n.width,
+                width: nw,
+                height: nh,
                 backgroundColor: '#121215',
                 border: isSelected ? '2px solid #fab50d' : `1.5px solid ${n.color || 'rgba(250, 181, 13, 0.4)'}`,
                 borderRadius: 12,
                 boxShadow: isSelected ? '0 0 25px rgba(250, 181, 13, 0.5)' : '0 10px 30px rgba(0, 0, 0, 0.8)',
-                zIndex: 30,
-                overflow: 'hidden',
+                zIndex: activeSignalMenuNodeId === n.id ? 60 : 30,
+                overflow: 'visible',
+                display: 'flex',
+                flexDirection: 'column',
               }}
             >
+              {/* All 8-Direction Resize Handles */}
+              <ResizeHandles
+                accentColor={n.color || '#fab50d'}
+                onStartResize={(dir, e) => startResize('node', n.id, dir, n.x, n.y, nw, nh, e)}
+              />
+
               {/* Input Connection Socket (Top) */}
               <div
                 onMouseDown={(e) => handlePortMouseDown(e, n.id, 'in_0', 'in')}
@@ -1540,7 +1810,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                   backgroundColor: n.color || '#fab50d',
                   borderRadius: 3,
                   cursor: 'crosshair',
-                  zIndex: 40,
+                  zIndex: 50,
                   border: '1.5px solid #000',
                 }}
               />
@@ -1554,10 +1824,13 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                   padding: '7px 10px',
                   backgroundColor: '#19191e',
                   borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderTopLeftRadius: 11,
+                  borderTopRightRadius: 11,
                   cursor: 'grab',
+                  flexShrink: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
                   <span
                     style={{
                       fontSize: 9,
@@ -1567,6 +1840,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                       backgroundColor: n.color || '#fab50d',
                       color: '#000',
                       fontFamily: 'var(--font-mono)',
+                      flexShrink: 0,
                     }}
                   >
                     {n.category}
@@ -1574,6 +1848,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                   <input
                     type="text"
                     value={n.title}
+                    onMouseDown={(e) => e.stopPropagation()}
                     onChange={(e) => {
                       const val = e.target.value;
                       setNodes((prev) => prev.map((node) => (node.id === n.id ? { ...node, title: val } : node)));
@@ -1586,13 +1861,14 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                       fontSize: 12,
                       fontWeight: 700,
                       fontFamily: 'var(--font-mono)',
-                      maxWidth: 130,
+                      width: '100%',
+                      minWidth: 40,
                     }}
                   />
                 </div>
 
                 {/* Right Header Actions: Signal Badge, Color Picker, Trash */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                   {/* Signal Icon Badge */}
                   <div style={{ position: 'relative' }}>
                     <button
@@ -1703,415 +1979,111 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 </div>
               </div>
 
-              {/* NODE BODY CONTENT ACCORDING TO TYPE */}
-
-              {/* Type 1: Standard Procedural VEX Wrangle */}
-              {n.nodeType === 'wrangle' && (
-                <div style={{ padding: '8px 10px', backgroundColor: '#09090c' }}>
-                  <textarea
-                    value={n.code}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNodes((prev) => prev.map((node) => (node.id === n.id ? { ...node, code: val } : node)));
-                    }}
-                    placeholder="// VEX code..."
-                    style={{
-                      width: '100%',
-                      minHeight: 70,
-                      background: 'none',
-                      border: 'none',
-                      outline: 'none',
-                      color: '#a1a1aa',
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: 11,
-                      lineHeight: 1.4,
-                      resize: 'vertical',
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* Type 2: Sketch Pen Node (Drawing Pad with Color, Stroke, Thickness) */}
-              {n.nodeType === 'sketch_pen' && (
-                <div style={{ padding: 10, backgroundColor: '#0a0a0e' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {['#fab50d', '#38bdf8', '#10b981', '#f43f5e', '#ffffff'].map((c) => (
-                        <div
-                          key={c}
-                          onClick={() =>
-                            setNodes((prev) =>
-                              prev.map((node) =>
-                                node.id === n.id ? { ...node, customData: { ...node.customData, color: c } } : node
-                              )
-                            )
-                          }
-                          style={{
-                            width: 14,
-                            height: 14,
-                            borderRadius: 999,
-                            backgroundColor: c,
-                            cursor: 'pointer',
-                            border: n.customData?.color === c ? '2px solid #fff' : 'none',
-                          }}
-                        />
-                      ))}
-                    </div>
-                    <select
-                      value={n.customData?.thickness || 3}
+              {/* Flex Body Wrapper with Clean Clipped Inner Corners */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  borderBottomLeftRadius: 11,
+                  borderBottomRightRadius: 11,
+                }}
+              >
+                {/* Type 1: Standard Procedural VEX Wrangle */}
+                {n.nodeType === 'wrangle' && (
+                  <div
+                    onMouseDown={(e) => e.stopPropagation()}
+                    style={{ padding: '8px 10px', backgroundColor: '#09090c', flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}
+                  >
+                    <textarea
+                      value={n.code}
                       onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setNodes((prev) =>
-                          prev.map((node) =>
-                            node.id === n.id ? { ...node, customData: { ...node.customData, thickness: val } } : node
-                          )
-                        );
+                        const val = e.target.value;
+                        setNodes((prev) => prev.map((node) => (node.id === n.id ? { ...node, code: val } : node)));
                       }}
+                      placeholder="// VEX code..."
                       style={{
-                        backgroundColor: '#1c1c22',
-                        border: '1px solid #333',
-                        color: '#fab50d',
-                        borderRadius: 4,
-                        fontSize: 10,
-                        padding: '2px 4px',
+                        width: '100%',
+                        flex: 1,
+                        minHeight: 60,
+                        background: 'none',
+                        border: 'none',
+                        outline: 'none',
+                        color: '#a1a1aa',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 11,
+                        lineHeight: 1.4,
+                        resize: 'none',
                       }}
-                    >
-                      <option value="2">2px Fine</option>
-                      <option value="4">4px Normal</option>
-                      <option value="8">8px Bold</option>
-                      <option value="14">14px Neon</option>
-                    </select>
-                  </div>
-                  {/* Interactive Sketch Canvas Area */}
-                  <div
-                    style={{
-                      height: 120,
-                      backgroundColor: '#121218',
-                      borderRadius: 6,
-                      border: '1px dashed #333',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#666',
-                      fontSize: 11,
-                      fontFamily: 'var(--font-mono)',
-                    }}
-                  >
-                    [Interactive Sketch Pad Canvas Active]
-                  </div>
-                </div>
-              )}
-
-              {/* Type 3: Link Embed Node (YouTube, Vimeo, Dailymotion) */}
-              {n.nodeType === 'link_embed' && (
-                <div style={{ padding: 10, backgroundColor: '#09090c' }}>
-                  <input
-                    type="text"
-                    value={n.customData?.url || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNodes((prev) =>
-                        prev.map((node) =>
-                          node.id === n.id ? { ...node, customData: { ...node.customData, url: val } } : node
-                        )
-                      );
-                    }}
-                    placeholder="Paste YouTube / Vimeo / Dailymotion link..."
-                    style={{
-                      width: '100%',
-                      padding: '5px 8px',
-                      backgroundColor: '#16161c',
-                      border: '1px solid #333',
-                      borderRadius: 6,
-                      color: '#ec4899',
-                      fontSize: 11,
-                      fontFamily: 'var(--font-mono)',
-                      outline: 'none',
-                      marginBottom: 8,
-                    }}
-                  />
-                  <div
-                    style={{
-                      position: 'relative',
-                      width: '100%',
-                      paddingTop: '56.25%',
-                      backgroundColor: '#000',
-                      borderRadius: 6,
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <iframe
-                      src={
-                        n.customData?.url?.includes('youtube') || n.customData?.url?.includes('youtu.be')
-                          ? `https://www.youtube.com/embed/${n.customData.url.split('v=')[1]?.split('&')[0] || 'dQw4w9WgXcQ'}`
-                          : n.customData?.url?.includes('vimeo')
-                          ? `https://player.vimeo.com/video/${n.customData.url.split('/').pop()}`
-                          : 'https://www.youtube.com/embed/dQw4w9WgXcQ'
-                      }
-                      title="Embedded Player"
-                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 'none' }}
-                      allowFullScreen
                     />
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Type 4: File Embed Node (VFX Assets, 3D, Video, Audio) */}
-              {n.nodeType === 'file_embed' && (
-                <div style={{ padding: 12, backgroundColor: '#09090d' }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      padding: 10,
-                      backgroundColor: '#14141a',
-                      borderRadius: 8,
-                      border: '1px solid rgba(168, 85, 247, 0.3)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 6,
-                        backgroundColor: 'rgba(168, 85, 247, 0.2)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#a855f7',
-                      }}
-                    >
-                      <FileBox style={{ width: 20, height: 20 }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: '#fff',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {n.customData?.fileName || 'vfx_cache.bgeo'}
-                      </div>
-                      <div style={{ fontSize: 10, color: '#888', fontFamily: 'var(--font-mono)' }}>
-                        {n.customData?.size || '24.5 MB'} * VFX Asset
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      if (showToast) showToast('Opened file in default VFX workstation application!', 'success');
-                    }}
-                    style={{
-                      width: '100%',
-                      marginTop: 8,
-                      padding: '6px 10px',
-                      borderRadius: 6,
-                      backgroundColor: 'rgba(168, 85, 247, 0.15)',
-                      border: '1px solid rgba(168, 85, 247, 0.4)',
-                      color: '#a855f7',
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <FolderOpen style={{ width: 13, height: 13 }} />
-                    <span>Open in Default App</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Type 5: Solid Vector Shape Node */}
-              {n.nodeType === 'shapes' && (
-                <div style={{ padding: 14, backgroundColor: '#09090c', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
-                    {['circle', 'square', 'triangle', 'star', 'hexagon'].map((sh) => (
-                      <button
-                        key={sh}
-                        onClick={() =>
-                          setNodes((prev) =>
-                            prev.map((node) =>
-                              node.id === n.id ? { ...node, customData: { ...node.customData, shape: sh } } : node
-                            )
-                          )
-                        }
-                        style={{
-                          padding: '3px 6px',
-                          borderRadius: 4,
-                          fontSize: 10,
-                          fontWeight: 700,
-                          backgroundColor: n.customData?.shape === sh ? '#fab50d' : '#222',
-                          color: n.customData?.shape === sh ? '#000' : '#888',
-                          border: 'none',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {sh}
-                      </button>
-                    ))}
-                  </div>
-                  <div
-                    style={{
-                      width: 80,
-                      height: 80,
-                      borderRadius: n.customData?.shape === 'circle' ? '999px' : '8px',
-                      backgroundColor: n.customData?.color || '#fab50d',
-                      boxShadow: `0 0 16px ${n.customData?.color || '#fab50d'}66`,
-                    }}
+                {/* Type 2: Interactive Sketch Pen Node */}
+                {n.nodeType === 'sketch_pen' && (
+                  <InteractiveDrawingPad
+                    mode="sketch"
+                    customData={n.customData}
+                    onUpdate={(patch) => updateNodeCustomData(n.id, patch)}
                   />
-                </div>
-              )}
+                )}
 
-              {/* Type 6: Outline Shape Node (Wireframe without fill) */}
-              {n.nodeType === 'outline' && (
-                <div style={{ padding: 14, backgroundColor: '#09090c', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
-                    {['square', 'circle', 'triangle', 'hexagon'].map((sh) => (
-                      <button
-                        key={sh}
-                        onClick={() =>
-                          setNodes((prev) =>
-                            prev.map((node) =>
-                              node.id === n.id ? { ...node, customData: { ...node.customData, shape: sh } } : node
-                            )
-                          )
-                        }
-                        style={{
-                          padding: '3px 6px',
-                          borderRadius: 4,
-                          fontSize: 10,
-                          fontWeight: 700,
-                          backgroundColor: n.customData?.shape === sh ? '#06b6d4' : '#222',
-                          color: n.customData?.shape === sh ? '#000' : '#888',
-                          border: 'none',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {sh}
-                      </button>
-                    ))}
-                  </div>
-                  <div
-                    style={{
-                      width: 80,
-                      height: 80,
-                      borderRadius: n.customData?.shape === 'circle' ? '999px' : '8px',
-                      border: `3px solid ${n.customData?.strokeColor || '#06b6d4'}`,
-                      backgroundColor: 'transparent',
-                    }}
+                {/* Type 3: Interactive Paint Board Node */}
+                {n.nodeType === 'paint' && (
+                  <InteractiveDrawingPad
+                    mode="paint"
+                    customData={n.customData}
+                    onUpdate={(patch) => updateNodeCustomData(n.id, patch)}
                   />
-                </div>
-              )}
+                )}
 
-              {/* Type 7: Rich Notes Node (Fonts, Bold, Underline, Strikethrough, Size) */}
-              {n.nodeType === 'notes' && (
-                <div style={{ padding: 10, backgroundColor: '#0b0b0e' }}>
-                  {/* Formatting Toolbar */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 8 }}>
-                    <button
-                      onClick={() =>
-                        setNodes((prev) =>
-                          prev.map((node) =>
-                            node.id === n.id
-                              ? { ...node, customData: { ...node.customData, isBold: !node.customData?.isBold } }
-                              : node
-                          )
-                        )
-                      }
-                      style={{
-                        padding: '3px 6px',
-                        borderRadius: 4,
-                        backgroundColor: n.customData?.isBold ? '#fab50d' : '#222',
-                        color: n.customData?.isBold ? '#000' : '#888',
-                        border: 'none',
-                        cursor: 'pointer',
-                      }}
-                      title="Bold"
-                    >
-                      <Bold style={{ width: 11, height: 11 }} />
-                    </button>
-                    <button
-                      onClick={() =>
-                        setNodes((prev) =>
-                          prev.map((node) =>
-                            node.id === n.id
-                              ? { ...node, customData: { ...node.customData, isUnderline: !node.customData?.isUnderline } }
-                              : node
-                          )
-                        )
-                      }
-                      style={{
-                        padding: '3px 6px',
-                        borderRadius: 4,
-                        backgroundColor: n.customData?.isUnderline ? '#fab50d' : '#222',
-                        color: n.customData?.isUnderline ? '#000' : '#888',
-                        border: 'none',
-                        cursor: 'pointer',
-                      }}
-                      title="Underline"
-                    >
-                      <Underline style={{ width: 11, height: 11 }} />
-                    </button>
-                    <button
-                      onClick={() =>
-                        setNodes((prev) =>
-                          prev.map((node) =>
-                            node.id === n.id
-                              ? { ...node, customData: { ...node.customData, isStrike: !node.customData?.isStrike } }
-                              : node
-                          )
-                        )
-                      }
-                      style={{
-                        padding: '3px 6px',
-                        borderRadius: 4,
-                        backgroundColor: n.customData?.isStrike ? '#fab50d' : '#222',
-                        color: n.customData?.isStrike ? '#000' : '#888',
-                        border: 'none',
-                        cursor: 'pointer',
-                      }}
-                      title="Strikethrough"
-                    >
-                      <Strikethrough style={{ width: 11, height: 11 }} />
-                    </button>
-                  </div>
-                  <textarea
-                    value={n.customData?.text || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNodes((prev) =>
-                        prev.map((node) =>
-                          node.id === n.id ? { ...node, customData: { ...node.customData, text: val } } : node
-                        )
-                      );
-                    }}
-                    placeholder="Type note text here..."
-                    style={{
-                      width: '100%',
-                      minHeight: 80,
-                      background: 'none',
-                      border: 'none',
-                      outline: 'none',
-                      color: n.customData?.color || '#ffffff',
-                      fontSize: n.customData?.fontSize || 12,
-                      fontWeight: n.customData?.isBold ? 'bold' : 'normal',
-                      textDecoration: `${n.customData?.isUnderline ? 'underline ' : ''}${
-                        n.customData?.isStrike ? 'line-through' : ''
-                      }`.trim(),
-                      lineHeight: 1.4,
-                      resize: 'vertical',
-                    }}
+                {/* Type 4: Universal Multi-Platform Link Embed Node */}
+                {n.nodeType === 'link_embed' && (
+                  <LinkEmbedNodeContent
+                    node={n}
+                    embedServerUrl={embedServerUrl}
+                    onUpdateData={(patch) => updateNodeCustomData(n.id, patch)}
+                    showToast={showToast}
                   />
-                </div>
-              )}
+                )}
+
+                {/* Type 5: Real Local File Embed Node */}
+                {n.nodeType === 'file_embed' && (
+                  <FileEmbedNodeContent
+                    node={n}
+                    onUpdateData={(patch) => updateNodeCustomData(n.id, patch)}
+                    showToast={showToast}
+                  />
+                )}
+
+                {/* Type 6: Solid Vector Shape Node */}
+                {n.nodeType === 'shapes' && (
+                  <ShapeNodeContent
+                    node={n}
+                    isOutline={false}
+                    onUpdateData={(patch) => updateNodeCustomData(n.id, patch)}
+                  />
+                )}
+
+                {/* Type 7: Outline Wireframe Shape Node */}
+                {n.nodeType === 'outline' && (
+                  <ShapeNodeContent
+                    node={n}
+                    isOutline={true}
+                    onUpdateData={(patch) => updateNodeCustomData(n.id, patch)}
+                  />
+                )}
+
+                {/* Type 8: Rich Notes Node */}
+                {n.nodeType === 'notes' && (
+                  <NotesNodeContent
+                    node={n}
+                    onUpdateData={(patch) => updateNodeCustomData(n.id, patch)}
+                  />
+                )}
+              </div>
 
               {/* Output Connection Socket (Bottom) */}
               <div
@@ -2128,7 +2100,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                   backgroundColor: n.color || '#fab50d',
                   borderRadius: 3,
                   cursor: 'crosshair',
-                  zIndex: 40,
+                  zIndex: 50,
                   border: '1.5px solid #000',
                 }}
               />

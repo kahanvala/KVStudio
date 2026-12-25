@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -7,6 +7,77 @@ const http = require('http');
 const https = require('https');
 
 let mainWindow = null;
+let embedServerPort = 0;
+
+function startLocalEmbedServer() {
+  return new Promise((resolve) => {
+    const allowedEmbedHosts = new Set([
+      'www.youtube.com',
+      'youtube.com',
+      'www.youtube-nocookie.com',
+      'youtube-nocookie.com',
+      'player.vimeo.com',
+      'www.dailymotion.com',
+      'geo.dailymotion.com',
+    ]);
+
+    const server = http.createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url, `http://127.0.0.1:${embedServerPort || 80}`);
+        if (reqUrl.pathname === '/player') {
+          const target = reqUrl.searchParams.get('src') || '';
+          let parsedTarget;
+          try {
+            parsedTarget = new URL(target);
+          } catch {
+            res.writeHead(400, { 'Content-Type': 'text/plain' });
+            res.end('Invalid embed URL');
+            return;
+          }
+
+          if (parsedTarget.protocol !== 'https:' || !allowedEmbedHosts.has(parsedTarget.hostname.toLowerCase())) {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Disallowed embed host');
+            return;
+          }
+
+          const safeSrc = parsedTarget.toString().replace(/"/g, '&quot;');
+          const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+</head>
+<body>
+  <iframe src="${safeSrc}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+</body>
+</html>`;
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(html);
+          return;
+        }
+        res.writeHead(404);
+        res.end('Not found');
+      } catch {
+        res.writeHead(500);
+        res.end('Server error');
+      }
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      embedServerPort = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve(embedServerPort);
+    });
+  });
+}
 
 // Enforce 100% storage on D: drive - redirect Chromium cache & user data away from C: drive
 try {
@@ -88,7 +159,39 @@ function createWindow() {
 }
 
 // App lifecycle
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await startLocalEmbedServer();
+
+  // Ensure embedded video players (YouTube / Vimeo / Dailymotion) always receive a valid HTTP Referer
+  try {
+    const filter = {
+      urls: [
+        '*://*.youtube.com/*',
+        '*://*.youtube-nocookie.com/*',
+        '*://*.ytimg.com/*',
+        '*://*.vimeo.com/*',
+        '*://*.dailymotion.com/*',
+      ],
+    };
+    session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      const ref = headers.Referer || headers.referer || '';
+      if (!ref || ref.startsWith('file://')) {
+        if (details.url.includes('vimeo.com')) {
+          headers.Referer = 'https://player.vimeo.com/';
+        } else if (details.url.includes('dailymotion.com')) {
+          headers.Referer = 'https://www.dailymotion.com/';
+        } else {
+          headers.Referer = `http://127.0.0.1:${embedServerPort}/`;
+          headers.Origin = `http://127.0.0.1:${embedServerPort}`;
+        }
+      }
+      callback({ requestHeaders: headers });
+    });
+  } catch (e) {
+    console.warn('webRequest header setup skipped:', e);
+  }
+
   createWindow();
 
   app.on('activate', () => {
@@ -172,6 +275,272 @@ ipcMain.handle('window-is-maximized', () => {
 ipcMain.handle('copy-to-clipboard', (_event, text) => {
   clipboard.writeText(text);
   return true;
+});
+
+ipcMain.handle('get-embed-server-url', () => {
+  return embedServerPort ? `http://127.0.0.1:${embedServerPort}` : '';
+});
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function buildLocalFileInfo(filePath) {
+  const stats = fs.statSync(filePath);
+  const fileName = path.basename(filePath);
+  const ext = path.extname(fileName).replace(/^\./, '').toLowerCase() || 'file';
+  const sizeBytes = stats.size;
+  const sizeFormatted = formatBytes(sizeBytes);
+
+  let previewDataUrl = null;
+  let textPreview = null;
+
+  const imgExts = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg']);
+  const textExts = new Set(['txt', 'vex', 'py', 'json', 'md', 'usda', 'log', 'csv', 'xml', 'mtl']);
+
+  try {
+    if (imgExts.has(ext) && sizeBytes <= 8 * 1024 * 1024) {
+      const mimeMap = {
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+        gif: 'image/gif',
+        bmp: 'image/bmp',
+        svg: 'image/svg+xml',
+      };
+      const buf = fs.readFileSync(filePath);
+      previewDataUrl = `data:${mimeMap[ext] || 'image/png'};base64,${buf.toString('base64')}`;
+    } else if (textExts.has(ext) && sizeBytes <= 512 * 1024) {
+      textPreview = fs.readFileSync(filePath, 'utf-8').slice(0, 1200);
+    }
+  } catch {}
+
+  return {
+    canceled: false,
+    filePath,
+    fileName,
+    ext,
+    sizeBytes,
+    sizeFormatted,
+    previewDataUrl,
+    textPreview,
+  };
+}
+
+ipcMain.handle('select-local-file', async () => {
+  try {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select VFX Asset, Media, or Project File',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: 'All VFX & Media Files',
+          extensions: [
+            'hip', 'hiplc', 'hipnc', 'bgeo', 'sc', 'vdb', 'obj', 'fbx', 'abc', 'usd', 'usda', 'usdc', 'blend',
+            'hdr', 'exr', 'rat', 'png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'mkv', 'avi', 'webm',
+            'mp3', 'wav', 'ogg', 'pdf', 'txt', 'vex', 'py', 'doc', 'docx',
+          ],
+        },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return buildLocalFileInfo(res.filePaths[0]);
+  } catch (err) {
+    return { canceled: true, error: err.message };
+  }
+});
+
+ipcMain.handle('inspect-local-file-path', async (_event, filePath) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return { canceled: true };
+    return buildLocalFileInfo(filePath);
+  } catch (err) {
+    return { canceled: true, error: err.message };
+  }
+});
+
+ipcMain.handle('open-path-external', async (_event, filePath) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { success: false, error: 'File does not exist on disk. Please select a valid local file.' };
+    }
+    const errMsg = await shell.openPath(filePath);
+    if (errMsg) return { success: false, error: errMsg };
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('open-external-url', async (_event, rawUrl) => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { success: false, error: 'Only http/https URLs are supported.' };
+    }
+    await shell.openExternal(parsed.toString());
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+function httpGetText(targetUrl, depth = 0) {
+  return new Promise((resolve, reject) => {
+    if (depth > 4) return reject(new Error('Too many redirects'));
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (e) {
+      return reject(e);
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.get(
+      targetUrl,
+      {
+        timeout: 5500,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/json,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          const nextUrl = new URL(res.headers.location, targetUrl).toString();
+          res.resume();
+          httpGetText(nextUrl, depth + 1).then(resolve).catch(reject);
+          return;
+        }
+        let body = '';
+        let total = 0;
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          total += chunk.length;
+          if (total <= 512 * 1024) {
+            body += chunk;
+          }
+        });
+        res.on('end', () => resolve({ status: res.statusCode, body, finalUrl: targetUrl }));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Timeout'));
+    });
+    req.on('error', reject);
+  });
+}
+
+function decodeHtmlEntities(str = '') {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function extractMetaTag(html, prop) {
+  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i');
+  const m = html.match(re1) || html.match(re2);
+  return m ? decodeHtmlEntities(m[1].trim()) : '';
+}
+
+ipcMain.handle('fetch-link-metadata', async (_event, rawUrl) => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { success: false, error: 'Unsupported protocol' };
+    }
+    const lowerHost = parsed.hostname.toLowerCase();
+
+    // Try fast official oEmbed endpoints for YouTube / Vimeo / Dailymotion / X
+    if (lowerHost.includes('youtube.com') || lowerHost.includes('youtu.be')) {
+      try {
+        const oembedRes = await httpGetText(`https://www.youtube.com/oembed?url=${encodeURIComponent(rawUrl)}&format=json`);
+        if (oembedRes.status === 200) {
+          const j = JSON.parse(oembedRes.body);
+          return {
+            success: true,
+            platform: 'YouTube',
+            title: j.title || '',
+            author: j.author_name || '',
+            image: j.thumbnail_url || '',
+            siteName: 'YouTube',
+            description: j.author_name ? `Channel: ${j.author_name}` : 'YouTube Video',
+          };
+        }
+      } catch {}
+    }
+
+    if (lowerHost.includes('vimeo.com')) {
+      try {
+        const oembedRes = await httpGetText(`https://vimeo.com/api/oembed.json?url=${encodeURIComponent(rawUrl)}`);
+        if (oembedRes.status === 200) {
+          const j = JSON.parse(oembedRes.body);
+          return {
+            success: true,
+            platform: 'Vimeo',
+            title: j.title || '',
+            author: j.author_name || '',
+            image: j.thumbnail_url || '',
+            siteName: 'Vimeo',
+            description: j.description || (j.author_name ? `By ${j.author_name}` : ''),
+          };
+        }
+      } catch {}
+    }
+
+    if (lowerHost.includes('twitter.com') || lowerHost.includes('x.com')) {
+      try {
+        const oembedRes = await httpGetText(`https://publish.twitter.com/oembed?url=${encodeURIComponent(rawUrl)}`);
+        if (oembedRes.status === 200) {
+          const j = JSON.parse(oembedRes.body);
+          const cleanText = decodeHtmlEntities((j.html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+          return {
+            success: true,
+            platform: 'X (Twitter)',
+            title: j.author_name ? `@${j.author_name} on X` : 'X Post',
+            author: j.author_name || '',
+            image: '',
+            siteName: 'X',
+            description: cleanText.slice(0, 260),
+          };
+        }
+      } catch {}
+    }
+
+    // Generic OpenGraph fetch
+    const pageRes = await httpGetText(rawUrl);
+    const html = pageRes.body || '';
+    const titleTagMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = extractMetaTag(html, 'og:title') || extractMetaTag(html, 'twitter:title') || (titleTagMatch ? decodeHtmlEntities(titleTagMatch[1].trim()) : '');
+    const description = extractMetaTag(html, 'og:description') || extractMetaTag(html, 'twitter:description') || extractMetaTag(html, 'description');
+    let image = extractMetaTag(html, 'og:image') || extractMetaTag(html, 'twitter:image');
+    if (image && image.startsWith('/')) {
+      image = `${parsed.protocol}//${parsed.host}${image}`;
+    }
+    const siteName = extractMetaTag(html, 'og:site_name') || parsed.hostname.replace(/^www\./, '');
+
+    return {
+      success: true,
+      platform: siteName,
+      title,
+      description,
+      image,
+      siteName,
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
 });
 
 // Custom Adobe-Style Installer IPC Handlers
@@ -349,7 +718,8 @@ ipcMain.handle('houdini-ping', async (_event, port = 1881) => {
 });
 
 // Houdini Push implementation
-ipcMain.handle('houdini-push', async (_event, payload) => {
+ipcMain.handle('houdini-push', async (_event, rawPayload) => {
+  const payload = typeof rawPayload === 'string' ? { action: 'exec_python', code: rawPayload } : (rawPayload || {});
   const {
     code = '',
     title = 'VEX Generation',
@@ -359,7 +729,7 @@ ipcMain.handle('houdini-push', async (_event, payload) => {
     postNode = 'normal',
     solverType = '',
     targetPort = 1881,
-  } = payload || {};
+  } = payload;
 
   return new Promise((resolve) => {
     // 1. Copy to clipboard automatically for instant fallback
