@@ -34,6 +34,8 @@ KV Studio is a free, open-source desktop workspace built for **Houdini, VFX, CG,
 #### Canvas Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
+| `LMB Drag` (empty background) | Marquee box-select multiple nodes, containers & wires |
+| `Ctrl + A` | Select all nodes, containers & wires |
 | `Alt + Left Mouse Drag` | Pan across the infinite canvas |
 | `Ctrl + Left Mouse Drag` / `Mouse Wheel` | Zoom in / out |
 | `Ctrl + S` | Open Search All Available Nodes modal |
@@ -42,8 +44,8 @@ KV Studio is a free, open-source desktop workspace built for **Houdini, VFX, CG,
 | `Delete` / `Backspace` | Delete selected node, wire, note, reference, or container |
 
 ### 2. Project & Shot Tracker
-- Kanban pipeline columns (`CONCEPT & R&D`, `NODE SETUP & WIRING`, `SIMULATION & CACHING`, `HDRI LIGHTING & LOOKDEV`, `APPROVED / DELIVERED`).
-- Create and delete projects, manage shot codes, frame ranges, FPS, priorities, and jump directly into the Procedural Canvas.
+- 5 pre-built VFX project templates (`Meteor Strike`, `Cyber Crash`, `Ocean Tsunami`, `Portal Magic`, `Organic Bio`), each with tailored Kanban tasks and a **readymade Procedural Canvas node setup template** you can open or reset anytime.
+- Create new projects from any starter template, delete any project or task, manage shot codes, frame ranges, and FPS.
 
 ### 3. VEX Library & AI VEX Generator
 - Embedded **SQLite (`sql.js`) VEX database** searchable offline across SOPs, POPs, DOPs, and CHOPs.

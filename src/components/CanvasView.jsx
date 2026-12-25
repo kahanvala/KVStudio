@@ -150,6 +150,7 @@ const WIRE_PALETTE = ['#fab50d', '#38bdf8', '#4ade80', '#c084fc', '#f87171', '#f
 
 export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const containerRef = useRef(null);
+  const didMarqueeDragRef = useRef(false);
 
   // Viewport Transform (Pan & Zoom)
   const [pan, setPan] = useState(canvasData?.pan || { x: 360, y: 200 });
@@ -240,11 +241,85 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const [embedServerUrl, setEmbedServerUrl] = useState('');
   const [connectingFrom, setConnectingFrom] = useState(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
-  const [selectedEntity, setSelectedEntity] = useState(null); // { type: 'node'|'wire'|'ref'|'sticky'|'bd', id }
+  const [selectionBox, setSelectionBox] = useState(null); // { startX, startY, endX, endY } in world coords
+  const [selectedItems, setSelectedItems] = useState({
+    nodes: [],
+    backdrops: [],
+    refs: [],
+    stickies: [],
+    wires: [],
+  });
   const [activeSignalMenuNodeId, setActiveSignalMenuNodeId] = useState(null);
   const [activeColorMenuEntity, setActiveColorMenuEntity] = useState(null); // { type: 'node'|'wire', id }
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+
+  const totalSelectedCount =
+    selectedItems.nodes.length +
+    selectedItems.backdrops.length +
+    selectedItems.refs.length +
+    selectedItems.stickies.length +
+    selectedItems.wires.length;
+
+  const isEntitySelected = useCallback(
+    (kind, id) => {
+      const key =
+        kind === 'node'
+          ? 'nodes'
+          : kind === 'backdrop'
+          ? 'backdrops'
+          : kind === 'ref'
+          ? 'refs'
+          : kind === 'sticky'
+          ? 'stickies'
+          : 'wires';
+      return selectedItems[key].includes(id);
+    },
+    [selectedItems]
+  );
+
+  const clearSelection = useCallback(() => {
+    setSelectedItems({ nodes: [], backdrops: [], refs: [], stickies: [], wires: [] });
+  }, []);
+
+  const selectSingle = useCallback((kind, id) => {
+    const base = { nodes: [], backdrops: [], refs: [], stickies: [], wires: [] };
+    const key =
+      kind === 'node'
+        ? 'nodes'
+        : kind === 'backdrop'
+        ? 'backdrops'
+        : kind === 'ref'
+        ? 'refs'
+        : kind === 'sticky'
+        ? 'stickies'
+        : 'wires';
+    base[key] = [id];
+    setSelectedItems(base);
+  }, []);
+
+  const toggleSelectItem = useCallback((kind, id) => {
+    const key =
+      kind === 'node'
+        ? 'nodes'
+        : kind === 'backdrop'
+        ? 'backdrops'
+        : kind === 'ref'
+        ? 'refs'
+        : kind === 'sticky'
+        ? 'stickies'
+        : 'wires';
+    setSelectedItems((prev) => {
+      const exists = prev[key].includes(id);
+      return {
+        ...prev,
+        [key]: exists ? prev[key].filter((x) => x !== id) : [...prev[key], id],
+      };
+    });
+  }, []);
+
+  const selectedWireId =
+    selectedItems.wires.length === 1 && totalSelectedCount === 1 ? selectedItems.wires[0] : null;
 
   useEffect(() => {
     if (window.electronAPI?.getEmbedServerUrl) {
@@ -359,12 +434,97 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
     [pushUndo, screenToWorld]
   );
 
+  const deleteSelectedItems = useCallback(() => {
+    if (totalSelectedCount === 0) return;
+    pushUndo();
+    const delNodeSet = new Set(selectedItems.nodes);
+    const delWireSet = new Set(selectedItems.wires);
+    const delRefSet = new Set(selectedItems.refs);
+    const delStickySet = new Set(selectedItems.stickies);
+    const delBdSet = new Set(selectedItems.backdrops);
+
+    setNodes((prev) => prev.filter((n) => !delNodeSet.has(n.id)));
+    setConnections((prev) =>
+      prev.filter((c) => !delWireSet.has(c.id) && !delNodeSet.has(c.fromNode) && !delNodeSet.has(c.toNode))
+    );
+    setReferences((prev) => prev.filter((r) => !delRefSet.has(r.id)));
+    setStickies((prev) => prev.filter((s) => !delStickySet.has(s.id)));
+    setBackdrops((prev) => prev.filter((b) => !delBdSet.has(b.id)));
+    clearSelection();
+    if (showToast) {
+      showToast(
+        totalSelectedCount === 1 ? 'Deleted selected item' : `Deleted ${totalSelectedCount} selected items`,
+        'info'
+      );
+    }
+  }, [totalSelectedCount, selectedItems, pushUndo, clearSelection, showToast]);
+
+  const startMultiDrag = useCallback(
+    (worldX, worldY, overrideSelection = null) => {
+      const sel = overrideSelection || selectedItems;
+      const nodeSet = new Set(sel.nodes);
+      const bdSet = new Set(sel.backdrops);
+      const refSet = new Set(sel.refs);
+      const stickySet = new Set(sel.stickies);
+
+      // Also include any nodes residing inside selected backdrops
+      backdrops.forEach((bd) => {
+        if (!bdSet.has(bd.id)) return;
+        nodes.forEach((n) => {
+          const nw = n.width || 270;
+          const nh = n.height || getDefaultNodeDimensions(n.nodeType).height;
+          const cx = n.x + nw / 2;
+          const cy = n.y + nh / 2;
+          if (cx >= bd.x && cx <= bd.x + bd.width && cy >= bd.y && cy <= bd.y + bd.height) {
+            nodeSet.add(n.id);
+          }
+        });
+      });
+
+      const origPositions = { nodes: {}, backdrops: {}, refs: {}, stickies: {} };
+      nodes.forEach((n) => {
+        if (nodeSet.has(n.id)) origPositions.nodes[n.id] = { x: n.x, y: n.y };
+      });
+      backdrops.forEach((b) => {
+        if (bdSet.has(b.id)) origPositions.backdrops[b.id] = { x: b.x, y: b.y };
+      });
+      references.forEach((r) => {
+        if (refSet.has(r.id)) origPositions.refs[r.id] = { x: r.x, y: r.y };
+      });
+      stickies.forEach((s) => {
+        if (stickySet.has(s.id)) origPositions.stickies[s.id] = { x: s.x, y: s.y };
+      });
+
+      setDraggingEntity({
+        type: 'multi',
+        startWorldX: worldX,
+        startWorldY: worldY,
+        origPositions,
+      });
+    },
+    [selectedItems, backdrops, nodes, references, stickies]
+  );
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e) => {
       // Ignore if typing in text inputs or textareas
       const tag = e.target.tagName.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) {
+        return;
+      }
+
+      // Ctrl + A: Select ALL nodes, backdrops, refs, and wires on canvas
+      if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
+        e.preventDefault();
+        setSelectedItems({
+          nodes: nodes.map((n) => n.id),
+          backdrops: backdrops.map((b) => b.id),
+          refs: references.map((r) => r.id),
+          stickies: stickies.map((s) => s.id),
+          wires: connections.map((c) => c.id),
+        });
+        if (showToast) showToast(`Selected all ${nodes.length} nodes & containers`, 'info');
         return;
       }
 
@@ -389,30 +549,15 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         return;
       }
 
-      // Delete key: Remove selected entity
+      // Delete key: Remove ALL selected entities
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (!selectedEntity) return;
-        pushUndo();
-        if (selectedEntity.type === 'node') {
-          setNodes((prev) => prev.filter((n) => n.id !== selectedEntity.id));
-          setConnections((prev) => prev.filter((c) => c.fromNode !== selectedEntity.id && c.toNode !== selectedEntity.id));
-        } else if (selectedEntity.type === 'wire') {
-          setConnections((prev) => prev.filter((c) => c.id !== selectedEntity.id));
-        } else if (selectedEntity.type === 'ref') {
-          setReferences((prev) => prev.filter((r) => r.id !== selectedEntity.id));
-        } else if (selectedEntity.type === 'sticky') {
-          setStickies((prev) => prev.filter((s) => s.id !== selectedEntity.id));
-        } else if (selectedEntity.type === 'backdrop') {
-          setBackdrops((prev) => prev.filter((b) => b.id !== selectedEntity.id));
-        }
-        setSelectedEntity(null);
-        if (showToast) showToast('Deleted selected item', 'info');
+        deleteSelectedItems();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedEntity, handleUndo, handleRedo, pushUndo, showToast]);
+  }, [nodes, backdrops, references, stickies, connections, deleteSelectedItems, handleUndo, handleRedo, showToast]);
 
   // PureRef Clipboard Paste
   useEffect(() => {
@@ -470,23 +615,20 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const handleMouseDown = (e) => {
     setMousePos({ x: e.clientX, y: e.clientY });
 
-    // Alt + Left Click: Pan infinite canvas
-    // Middle Click (button 1): Pan
-    // Spacebar + Left Click: Pan
-    // Background click: Pan
-    if (e.altKey || e.button === 1 || e.spaceKey || (e.button === 0 && e.target === containerRef.current)) {
-      if (!isDrawMode) {
-        setIsPanning(true);
-        setStartPan({ x: e.clientX - pan.x, y: e.clientY - pan.y });
-        return;
-      }
-    }
-
     // Ctrl + Left Click Drag: Smooth Zoom
     if (e.ctrlKey && e.button === 0 && !isDrawMode) {
       setIsPanning(true);
       setStartPan({ x: e.clientX, y: e.clientY });
       return;
+    }
+
+    // Alt + Left Click OR Middle Click OR Spacebar: Pan infinite canvas
+    if (e.altKey || e.button === 1 || e.spaceKey) {
+      if (!isDrawMode) {
+        setIsPanning(true);
+        setStartPan({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+        return;
+      }
     }
 
     // Drawing mode stroke initiation
@@ -497,6 +639,22 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         color: brushColor,
         size: brushSize,
         points: [world],
+      });
+      return;
+    }
+
+    // LMB Drag on Empty Canvas Background -> Marquee Box Select!
+    const isCanvasBg = e.target === containerRef.current || e.target?.dataset?.canvasSurface === 'true';
+    if (e.button === 0 && isCanvasBg) {
+      if (!e.shiftKey) {
+        clearSelection();
+      }
+      const world = screenToWorld(e.clientX, e.clientY);
+      setSelectionBox({
+        startX: world.x,
+        startY: world.y,
+        endX: world.x,
+        endY: world.y,
       });
     }
   };
@@ -520,6 +678,55 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         x: e.clientX - startPan.x,
         y: e.clientY - startPan.y,
       });
+      return;
+    }
+
+    // LMB Marquee Box Selection
+    if (selectionBox) {
+      const world = screenToWorld(e.clientX, e.clientY);
+      const nextBox = { ...selectionBox, endX: world.x, endY: world.y };
+      setSelectionBox(nextBox);
+
+      const minX = Math.min(nextBox.startX, nextBox.endX);
+      const maxX = Math.max(nextBox.startX, nextBox.endX);
+      const minY = Math.min(nextBox.startY, nextBox.endY);
+      const maxY = Math.max(nextBox.startY, nextBox.endY);
+
+      if (maxX - minX > 4 || maxY - minY > 4) {
+        didMarqueeDragRef.current = true;
+        const hitNodes = nodes
+          .filter((n) => {
+            const nw = n.width || 270;
+            const nh = n.height || getDefaultNodeDimensions(n.nodeType).height;
+            return n.x < maxX && n.x + nw > minX && n.y < maxY && n.y + nh > minY;
+          })
+          .map((n) => n.id);
+
+        const hitBackdrops = backdrops
+          .filter((bd) => bd.x < maxX && bd.x + bd.width > minX && bd.y < maxY && bd.y + bd.height > minY)
+          .map((bd) => bd.id);
+
+        const hitRefs = references
+          .filter((r) => r.x < maxX && r.x + (r.width || 340) > minX && r.y < maxY && r.y + (r.height || 220) > minY)
+          .map((r) => r.id);
+
+        const hitStickies = stickies
+          .filter((s) => s.x < maxX && s.x + 220 > minX && s.y < maxY && s.y + 140 > minY)
+          .map((s) => s.id);
+
+        const hitNodeSet = new Set(hitNodes);
+        const hitWires = connections
+          .filter((c) => hitNodeSet.has(c.fromNode) && hitNodeSet.has(c.toNode))
+          .map((c) => c.id);
+
+        setSelectedItems({
+          nodes: hitNodes,
+          backdrops: hitBackdrops,
+          refs: hitRefs,
+          stickies: hitStickies,
+          wires: hitWires,
+        });
+      }
       return;
     }
 
@@ -558,9 +765,33 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       return;
     }
 
-    // Entity Dragging
+    // Entity Dragging (Multi-Selection Group Drag OR Single Item Drag)
     if (draggingEntity) {
       const world = screenToWorld(e.clientX, e.clientY);
+
+      if (draggingEntity.type === 'multi') {
+        const totalDx = world.x - draggingEntity.startWorldX;
+        const totalDy = world.y - draggingEntity.startWorldY;
+        const { nodes: origNodes, backdrops: origBds, refs: origRefs, stickies: origStickies } =
+          draggingEntity.origPositions;
+
+        setNodes((prev) =>
+          prev.map((n) => (origNodes[n.id] ? { ...n, x: origNodes[n.id].x + totalDx, y: origNodes[n.id].y + totalDy } : n))
+        );
+        setBackdrops((prev) =>
+          prev.map((b) => (origBds[b.id] ? { ...b, x: origBds[b.id].x + totalDx, y: origBds[b.id].y + totalDy } : b))
+        );
+        setReferences((prev) =>
+          prev.map((r) => (origRefs[r.id] ? { ...r, x: origRefs[r.id].x + totalDx, y: origRefs[r.id].y + totalDy } : r))
+        );
+        setStickies((prev) =>
+          prev.map((s) =>
+            origStickies[s.id] ? { ...s, x: origStickies[s.id].x + totalDx, y: origStickies[s.id].y + totalDy } : s
+          )
+        );
+        return;
+      }
+
       const nx = world.x - draggingEntity.offsetX;
       const ny = world.y - draggingEntity.offsetY;
 
@@ -576,7 +807,6 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         let finalY = ny;
         if (targetBd) {
           const snapped = snapNodeInsideBackdrop(nx, ny, nw, nh, targetBd);
-          // Blend pull near boundary so user feels magnetic snap while still able to drag away
           const centerX = nx + nw / 2;
           const centerY = ny + nh / 2;
           const insideBd =
@@ -628,6 +858,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
   const handleMouseUp = () => {
     setIsPanning(false);
     setResizingEntity(null);
+    setSelectionBox(null);
 
     // Magnetic Snap Lock-in on Drop inside/near Backdrop Container
     if (draggingEntity?.type === 'node' && magneticTargetBdId) {
@@ -781,7 +1012,13 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       onMouseUp={handleMouseUp}
       onWheel={handleWheel}
       onClick={() => {
-        setSelectedEntity(null);
+        if (didMarqueeDragRef.current) {
+          didMarqueeDragRef.current = false;
+          setActiveSignalMenuNodeId(null);
+          setActiveColorMenuEntity(null);
+          return;
+        }
+        clearSelection();
         setActiveSignalMenuNodeId(null);
         setActiveColorMenuEntity(null);
       }}
@@ -1233,7 +1470,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         onClick={(e) => e.stopPropagation()}
       >
         <span style={{ fontSize: 10.5, color: '#888', fontFamily: 'var(--font-mono)' }}>
-          Alt+LMB: Pan | Ctrl+LMB: Zoom | Del: Delete
+          LMB Drag: Select | Alt+LMB: Pan | Ctrl+LMB: Zoom | Del: Delete
         </span>
         <div style={{ width: 1, height: 14, backgroundColor: '#333' }} />
         <button
@@ -1371,8 +1608,68 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         </div>
       )}
 
+      {/* Floating Multi-Selection Action Bar */}
+      {totalSelectedCount > 1 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            bottom: 18,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 120,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            backgroundColor: 'rgba(12, 12, 16, 0.96)',
+            border: '1.5px solid #fab50d',
+            borderRadius: 12,
+            padding: '7px 14px',
+            boxShadow: '0 10px 30px rgba(0, 0, 0, 0.85), 0 0 20px rgba(250, 181, 13, 0.25)',
+          }}
+        >
+          <span style={{ fontSize: 11.5, fontWeight: 800, color: '#fab50d', fontFamily: 'var(--font-mono)' }}>
+            {totalSelectedCount} Selected — Drag any to move all
+          </span>
+          <button
+            onClick={deleteSelectedItems}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 6,
+              backgroundColor: 'rgba(239, 68, 68, 0.2)',
+              border: '1px solid #ef4444',
+              color: '#f87171',
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+          >
+            <Trash2 style={{ width: 12, height: 12 }} />
+            <span>Delete All ({totalSelectedCount})</span>
+          </button>
+          <button
+            onClick={clearSelection}
+            style={{
+              padding: '4px 8px',
+              borderRadius: 6,
+              backgroundColor: '#1a1a22',
+              border: '1px solid #333',
+              color: '#aaa',
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
       {/* Infinite Transformed World Surface */}
       <div
+        data-canvas-surface="true"
         style={{
           transformOrigin: '0 0',
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -1383,21 +1680,49 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
           left: 0,
         }}
       >
+        {/* LMB Marquee Selection Box */}
+        {selectionBox && (
+          <div
+            style={{
+              position: 'absolute',
+              left: Math.min(selectionBox.startX, selectionBox.endX),
+              top: Math.min(selectionBox.startY, selectionBox.endY),
+              width: Math.abs(selectionBox.endX - selectionBox.startX),
+              height: Math.abs(selectionBox.endY - selectionBox.startY),
+              backgroundColor: 'rgba(250, 181, 13, 0.12)',
+              border: '1.5px dashed #fab50d',
+              borderRadius: 4,
+              pointerEvents: 'none',
+              zIndex: 95,
+              boxShadow: '0 0 18px rgba(250, 181, 13, 0.25)',
+            }}
+          />
+        )}
+
         {/* Layer 0: Backdrops (Grouping Containers with 8-way resize & Magnetic Snap) */}
         {backdrops.map((bd) => {
-          const isSelected = selectedEntity?.id === bd.id;
+          const isSelected = isEntitySelected('backdrop', bd.id);
           const isMagnetic = magneticTargetBdId === bd.id;
           return (
             <div
               key={bd.id}
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'backdrop', id: bd.id });
               }}
               onMouseDown={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'backdrop', id: bd.id });
+                if (e.shiftKey) {
+                  toggleSelectItem('backdrop', bd.id);
+                  return;
+                }
                 const world = screenToWorld(e.clientX, e.clientY);
+                if (isEntitySelected('backdrop', bd.id) && totalSelectedCount > 1) {
+                  pushUndo();
+                  startMultiDrag(world.x, world.y);
+                  return;
+                }
+                selectSingle('backdrop', bd.id);
+                pushUndo();
 
                 // Detect all nodes whose centers are inside this backdrop and store original coords
                 const origNodePositions = {};
@@ -1549,7 +1874,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
 
             const dy = Math.max(Math.abs(y2 - y1) * 0.5, 40);
             const pathD = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
-            const isSelected = selectedEntity?.type === 'wire' && selectedEntity.id === conn.id;
+            const isSelected = isEntitySelected('wire', conn.id);
             const wireColor = conn.color || '#fab50d';
 
             return (
@@ -1558,7 +1883,11 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 style={{ pointerEvents: 'auto', cursor: 'pointer' }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSelectedEntity({ type: 'wire', id: conn.id });
+                  if (e.shiftKey) {
+                    toggleSelectItem('wire', conn.id);
+                  } else {
+                    selectSingle('wire', conn.id);
+                  }
                 }}
               >
                 {/* Glow Wire Layer */}
@@ -1588,7 +1917,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         </svg>
 
         {/* Selected Wire Controls Float (Color change & Delete) */}
-        {selectedEntity?.type === 'wire' && (
+        {selectedWireId && (
           <div
             style={{
               position: 'absolute',
@@ -1611,7 +1940,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               <div
                 key={c}
                 onClick={() => {
-                  setConnections((prev) => prev.map((conn) => (conn.id === selectedEntity.id ? { ...conn, color: c } : conn)));
+                  setConnections((prev) => prev.map((conn) => (conn.id === selectedWireId ? { ...conn, color: c } : conn)));
                 }}
                 style={{ width: 14, height: 14, borderRadius: 999, backgroundColor: c, cursor: 'pointer' }}
               />
@@ -1619,8 +1948,8 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
             <button
               onClick={() => {
                 pushUndo();
-                setConnections((prev) => prev.filter((conn) => conn.id !== selectedEntity.id));
-                setSelectedEntity(null);
+                setConnections((prev) => prev.filter((conn) => conn.id !== selectedWireId));
+                clearSelection();
               }}
               style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', marginLeft: 4 }}
               title="Delete Wire"
@@ -1675,17 +2004,27 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
         {references.map((ref) => {
           const rw = ref.width || 340;
           const rh = ref.height || 220;
+          const isRefSel = isEntitySelected('ref', ref.id);
           return (
             <div
               key={ref.id}
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'ref', id: ref.id });
               }}
               onMouseDown={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'ref', id: ref.id });
+                if (e.shiftKey) {
+                  toggleSelectItem('ref', ref.id);
+                  return;
+                }
                 const world = screenToWorld(e.clientX, e.clientY);
+                if (isEntitySelected('ref', ref.id) && totalSelectedCount > 1) {
+                  pushUndo();
+                  startMultiDrag(world.x, world.y);
+                  return;
+                }
+                selectSingle('ref', ref.id);
+                pushUndo();
                 setDraggingEntity({ type: 'ref', id: ref.id, offsetX: world.x - ref.x, offsetY: world.y - ref.y });
               }}
               style={{
@@ -1695,7 +2034,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
                 width: rw,
                 height: rh,
                 backgroundColor: '#111114',
-                border: selectedEntity?.id === ref.id ? '2px solid #fab50d' : '1.5px solid rgba(250, 181, 13, 0.35)',
+                border: isRefSel ? '2px solid #fab50d' : '1.5px solid rgba(250, 181, 13, 0.35)',
                 borderRadius: 10,
                 boxShadow: '0 8px 24px rgba(0, 0, 0, 0.7)',
                 zIndex: 20,
@@ -1753,7 +2092,7 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
 
         {/* Layer 4: All Procedural Nodes (8-way Resizable + Interactive Widgets) */}
         {nodes.map((n) => {
-          const isSelected = selectedEntity?.id === n.id;
+          const isSelected = isEntitySelected('node', n.id);
           const signalInfo = SIGNAL_OPTIONS.find((s) => s.id === n.signal) || SIGNAL_OPTIONS[0];
           const SignalIcon = signalInfo.icon;
           const defaults = getDefaultNodeDimensions(n.nodeType);
@@ -1765,12 +2104,21 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
               key={n.id}
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'node', id: n.id });
               }}
               onMouseDown={(e) => {
                 e.stopPropagation();
-                setSelectedEntity({ type: 'node', id: n.id });
+                if (e.shiftKey) {
+                  toggleSelectItem('node', n.id);
+                  return;
+                }
                 const world = screenToWorld(e.clientX, e.clientY);
+                if (isEntitySelected('node', n.id) && totalSelectedCount > 1) {
+                  pushUndo();
+                  startMultiDrag(world.x, world.y);
+                  return;
+                }
+                selectSingle('node', n.id);
+                pushUndo();
                 setDraggingEntity({ type: 'node', id: n.id, offsetX: world.x - n.x, offsetY: world.y - n.y });
               }}
               style={{

@@ -84,12 +84,47 @@ export function App() {
     } catch {}
     return null;
   });
+  const [activeCanvasProjectId, setActiveCanvasProjectId] = useState(null);
+  const [canvasVersion, setCanvasVersion] = useState(0);
 
   const handleUpdateCanvas = (data) => {
     setCanvasData(data);
     try {
       localStorage.setItem('kv_studio_canvas_data', JSON.stringify(data));
+      if (activeCanvasProjectId) {
+        const mapRaw = localStorage.getItem('kv_studio_project_canvases_v1');
+        const map = mapRaw ? JSON.parse(mapRaw) : {};
+        map[activeCanvasProjectId] = data;
+        localStorage.setItem('kv_studio_project_canvases_v1', JSON.stringify(map));
+      }
     } catch {}
+  };
+
+  const handleLoadProjectCanvas = (proj, projectCanvasData, isFreshReset = false) => {
+    setActiveCanvasProjectId(proj.id);
+    setCanvasData(projectCanvasData);
+    setCanvasVersion((v) => v + 1);
+    try {
+      localStorage.setItem('kv_studio_canvas_data', JSON.stringify(projectCanvasData));
+    } catch {}
+
+    let cTab = tabs.find((t) => t.type === 'canvas');
+    if (!cTab) {
+      cTab = { id: `tab_canvas_${Date.now()}`, type: 'canvas', title: `Canvas: ${proj.shotCode}` };
+      setTabs((prev) => [...prev, cTab]);
+    } else {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === cTab.id ? { ...t, title: `Canvas: ${proj.shotCode}` } : t))
+      );
+    }
+    setActiveTabId(cTab.id);
+    showToast(
+      isFreshReset
+        ? `Loaded fresh "${proj.templateType}" node template into Canvas!`
+        : `Opened canvas setup for "${proj.shotCode}"`,
+      'success',
+      'Project Canvas Ready'
+    );
   };
 
   const handleSelectTab = (tabId) => {
@@ -346,14 +381,18 @@ export function App() {
   }, [searchQuery, activeFilter]);
 
   const handleGenerate = async (prompt) => {
+    if (!prompt || !prompt.trim()) return;
     setIsGenerating(true);
 
     try {
       const savedConfig = localStorage.getItem('vex_settings');
       let model = 'qwen2.5-coder:7b';
+      let llmUrl = 'http://127.0.0.1:11434';
       if (savedConfig) {
         try {
-          model = JSON.parse(savedConfig).modelName || model;
+          const parsed = JSON.parse(savedConfig);
+          model = parsed.modelName || model;
+          llmUrl = parsed.llmUrl || llmUrl;
         } catch (e) {}
       }
 
@@ -361,29 +400,34 @@ export function App() {
         prompt,
         context: activeFilter || currentSnippet?.context || 'SOPs',
         model,
+        llmUrl,
         onToken: (partial) => {
           setEditorCode(partial);
         },
       });
 
-      setCurrentSnippet(generated);
-      setEditorCode(generated.code);
+      if (generated && generated.code) {
+        setCurrentSnippet(generated);
+        setEditorCode(generated.code);
 
-      await saveToMyCodes({
-        ...generated,
-        prompt,
-      });
-      const updatedUserCodes = await getMyCodes();
-      setMyCodes(updatedUserCodes);
+        await saveToMyCodes({
+          ...generated,
+          prompt,
+        });
+        const updatedUserCodes = await getMyCodes();
+        setMyCodes(updatedUserCodes);
 
-      showToast(
-        `Generated with Local GPU and auto-saved to My Codes!`,
-        'success',
-        'VEX Generation Complete'
-      );
+        showToast(
+          `Generated "${generated.title}" (${generated.engineSource || 'VEX AI Engine'}) and saved to My Codes!`,
+          'success',
+          'VEX Generation Complete'
+        );
+      } else {
+        showToast('Could not produce VEX code for prompt. Please try rephrasing.', 'error', 'Error');
+      }
     } catch (err) {
       console.error('Generation error:', err);
-      showToast('Generation failed. Please check local GPU engine.', 'error', 'Error');
+      showToast('Generation error occurred. Check console or try again.', 'error', 'Error');
     } finally {
       setIsGenerating(false);
     }
@@ -393,7 +437,12 @@ export function App() {
     if (!snippet) return;
     setCurrentSnippet(snippet);
     setEditorCode(snippet.code);
-    setCurrentTab('generator');
+    let genTab = tabs.find((t) => t.type === 'generator');
+    if (!genTab) {
+      genTab = { id: `tab_generator_${Date.now()}`, type: 'generator', title: 'AI VEX Generator' };
+      setTabs((prev) => [...prev, genTab]);
+    }
+    setActiveTabId(genTab.id);
     showToast(`Loaded "${snippet.title}" into VEX Editor!`, 'success');
   };
 
@@ -542,6 +591,7 @@ export function App() {
             <div style={{ flex: 1, width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
               <WorkspaceErrorBoundary>
                 <CanvasView
+                  key={`canvas_ver_${canvasVersion}`}
                   canvasData={canvasData}
                   onUpdateCanvas={handleUpdateCanvas}
                   onSendToGenerator={handleSendCodeToGenerator}
@@ -555,6 +605,7 @@ export function App() {
           {activeTab.type === 'tracker' && (
             <div style={{ flex: 1, width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
               <ProjectTrackerView
+                onLoadProjectCanvas={handleLoadProjectCanvas}
                 onOpenCanvas={() => {
                   let cTab = tabs.find((t) => t.type === 'canvas');
                   if (!cTab) {

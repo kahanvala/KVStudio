@@ -20,7 +20,8 @@ export function PromptSection({ onGenerate, isGenerating }) {
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
       handleSubmit();
     }
   };
@@ -44,7 +45,7 @@ export function PromptSection({ onGenerate, isGenerating }) {
           onChange={(e) => setPromptText(e.target.value)}
           onKeyDown={handleKeyDown}
           disabled={isGenerating}
-          placeholder="Describe what you want to achieve... (e.g., Generate a curl noise based on position and age)"
+          placeholder="Describe any custom VFX effect... (Press Enter to generate, Shift+Enter for new line)"
           rows={2}
           style={{
             flex: 1,

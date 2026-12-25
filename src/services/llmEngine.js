@@ -334,67 +334,103 @@ export function detectSolverContext(prompt = '', code = '') {
   };
 }
 
-export async function generateVexCode({ prompt, context = 'SOPs', model = 'qwen2.5-coder:7b', onToken }) {
-  const cleanPrompt = prompt.trim();
+export async function generateVexCode({ prompt, context = 'SOPs', model = 'qwen2.5-coder:7b', llmUrl = 'http://127.0.0.1:11434', onToken }) {
+  const cleanPrompt = (prompt || '').trim();
   const detectedSolver = detectSolverContext(cleanPrompt, '');
   const activeContext = detectedSolver.context || context || 'SOPs';
 
-  // 1. Try real Ollama local GPU generation if available (5s generous timeout)
+  // 1. Fast check if real Ollama local GPU server is running (900ms ping so offline never hangs)
   try {
-    const ollamaUrl = 'http://127.0.0.1:11434/api/generate';
-    const systemPrompt = `You are a Principal Houdini VEX Technical Director.
+    let baseUrl = llmUrl || 'http://127.0.0.1:11434';
+    try {
+      const saved = localStorage.getItem('vex_settings');
+      if (saved) {
+        const cfg = JSON.parse(saved);
+        if (cfg.llmUrl) baseUrl = cfg.llmUrl;
+        if (cfg.modelName && !model) model = cfg.modelName;
+      }
+    } catch {}
+
+    let activeModel = model || 'qwen2.5-coder:7b';
+    let ollamaOnline = false;
+
+    try {
+      const pingCtrl = new AbortController();
+      const pingTimer = setTimeout(() => pingCtrl.abort(), 900);
+      const tagsRes = await fetch(`${baseUrl}/api/tags`, { signal: pingCtrl.signal });
+      clearTimeout(pingTimer);
+      if (tagsRes.ok) {
+        const tagsData = await tagsRes.json();
+        const available = (tagsData.models || []).map((m) => m.name).filter(Boolean);
+        if (available.length > 0) {
+          ollamaOnline = true;
+          if (!available.includes(activeModel)) {
+            const coder = available.find((m) => /coder|code|qwen|deepseek|llama/i.test(m));
+            activeModel = coder || available[0];
+          }
+        }
+      }
+    } catch {}
+
+    if (ollamaOnline) {
+      const systemPrompt = `You are a Principal Houdini VEX Technical Director.
 Generate production-grade, mathematically sound Houdini VEX code for: "${cleanPrompt}".
 Solver Architecture: ${detectedSolver.label} (${activeContext} context, Node: ${detectedSolver.nodeType}).
 The code must be complete, syntax-correct, and declare active channel parameters (chf, chv, chi, chramp).
 Output ONLY valid Houdini VEX code with clean comments.`;
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4500);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
 
-    const res = await fetch(ollamaUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: model || 'qwen2.5-coder:7b',
-        prompt: cleanPrompt,
-        system: systemPrompt,
-        stream: true,
-      }),
-      signal: controller.signal,
-    });
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: activeModel,
+          prompt: cleanPrompt,
+          system: systemPrompt,
+          stream: true,
+        }),
+        signal: controller.signal,
+      });
 
-    clearTimeout(timeoutId);
+      clearTimeout(timeoutId);
 
-    if (res.ok) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let fullCode = '';
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let fullCode = '';
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n').filter(Boolean);
-        for (const line of lines) {
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed.response) {
-              fullCode += parsed.response;
-              if (onToken) onToken(fullCode);
-            }
-          } catch (e) {}
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          const lines = chunk.split('\n').filter(Boolean);
+          for (const line of lines) {
+            try {
+              const parsed = JSON.parse(line);
+              if (parsed.response) {
+                fullCode += parsed.response;
+                if (onToken) onToken(fullCode);
+              }
+            } catch (e) {}
+          }
         }
-      }
 
-      const cleaned = cleanMarkdownFences(fullCode);
-      if (cleaned.length > 25) {
-        return parseGeneratedOutput(cleanPrompt, cleaned, activeContext, detectedSolver);
+        const cleaned = cleanMarkdownFences(fullCode);
+        if (cleaned.length > 25) {
+          const out = parseGeneratedOutput(cleanPrompt, cleaned, activeContext, detectedSolver);
+          out.engineSource = `Ollama (${activeModel})`;
+          return out;
+        }
       }
     }
   } catch (err) {}
 
-  // 2. Intelligent Offline Procedural Neural AST Generator & Synthesis Engine
-  return await runOfflineVexGenerator(cleanPrompt, activeContext, detectedSolver, onToken);
+  // 2. Intelligent Offline Procedural VEX Synthesis Engine (Guaranteed tailored output)
+  const offlineRes = await runOfflineVexGenerator(cleanPrompt, activeContext, detectedSolver, onToken);
+  offlineRes.engineSource = 'Offline VEX Synthesizer';
+  return offlineRes;
 }
 
 function cleanMarkdownFences(code) {
@@ -1332,8 +1368,288 @@ for (int i = 0; i <= num_pts; i++) {
 }`;
   }
   // -------------------------------------------------------------------------
-  // 17. GENERAL SMART RETRIEVAL & SYNTHESIS (FALLTHROUGH ENGINE)
-  // Queries the 10K+ VEX database to synthesize unseen prompts
+  // 17. SHOCKWAVE / RIPPLE / PULSE RING / FORCE WAVE
+  // -------------------------------------------------------------------------
+  else if (lower.includes('shockwave') || lower.includes('ripple') || lower.includes('pulse') || lower.includes('energy ring') || lower.includes('force field') || lower.includes('shield')) {
+    title = 'Expanding Radial Shockwave & Force Pulse';
+    purpose = `Generates an animated radial shockwave / energy ripple for "${prompt}" with crest height, falloff decay, and glowing wavefront color.`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Grid / Sphere SOP'];
+    outputs = ['Normal SOP', 'Null SOP (OUT_SHOCKWAVE)'];
+    instructions = 'Grid or Sphere SOP -> Attribute Wrangle -> Normal SOP -> Null OUT.';
+    code = `// ${title} (Houdini SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+vector origin = chv("impact_origin");
+float wave_speed = chf("wave_speed");         // e.g. 4.5
+float wave_width = chf("ring_thickness");     // e.g. 1.2
+float wave_amp = chf("crest_amplitude");      // e.g. 0.85
+float wave_freq = chf("harmonic_frequency");  // e.g. 3.0
+float decay_rate = chf("distance_decay");     // e.g. 0.12
+
+float dist = distance(@P, origin);
+float wave_radius = @Time * wave_speed;
+float band = dist - wave_radius;
+
+// Bell-shaped wavefront mask with trailing ripples
+float ring_mask = exp(-(band * band) / max(0.01, wave_width * wave_width));
+float decay = exp(-dist * decay_rate);
+float ripple = cos(band * wave_freq) * ring_mask * decay;
+
+// Displace along surface normal and radial push
+vector radial_dir = normalize(@P - origin + {0, 0.0001, 0});
+@P += (@N * ripple + radial_dir * ring_mask * 0.25) * wave_amp;
+@v = radial_dir * (ring_mask * wave_speed * wave_amp);
+
+// Emissive shockwave heat ramp
+float glow = clamp(ring_mask * decay * 1.4, 0.0, 1.0);
+@Cd = lerp(set(0.08, 0.1, 0.14), set(0.98, 0.71, 0.05), glow);
+@N = normalize(@N + radial_dir * ripple * 0.4);`;
+  }
+  // -------------------------------------------------------------------------
+  // 18. DISSOLVE / DISINTEGRATION / THANOS DUST / FADE
+  // -------------------------------------------------------------------------
+  else if (lower.includes('dissolv') || lower.includes('disintegrat') || lower.includes('thanos') || lower.includes('evaporat') || lower.includes('decay') || lower.includes('vanish')) {
+    title = 'Procedural Erosion Dissolve & Dust Disintegration';
+    purpose = `Sweeps a noisy organic dissolve threshold across geometry for "${prompt}", emitting velocity embers and fading @pscale/@Alpha.`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Base Geometry SOP / Scatter SOP'];
+    outputs = ['POP Network / Blast (@dead==1)', 'Null SOP (OUT_DISSOLVE)'];
+    instructions = 'Connect Geometry -> Attribute Wrangle -> Blast SOP (@dead==1) or POP Network -> Null OUT.';
+    code = `// ${title} (Houdini SOP/POP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+vector sweep_dir = normalize(chv("sweep_direction")); // e.g. {0, 1, 0}
+float progress = chf("dissolve_progress");            // Animate 0.0 -> 1.0 (or uses @Time)
+float noise_freq = chf("erosion_noise_freq");         // e.g. 2.5
+float noise_amp = chf("erosion_noise_amp");           // e.g. 0.45
+float edge_band = chf("burning_edge_width");          // e.g. 0.18
+float drift_force = chf("ember_drift_speed");         // e.g. 2.5
+
+float sweep_t = progress > 0.001 ? progress : clamp(@Time * 0.25, 0.0, 1.2);
+float proj = dot(@P, sweep_dir);
+float n = noise(@P * noise_freq) * noise_amp;
+float threshold = lerp(-2.0, 2.0, sweep_t);
+
+float delta = (proj + n) - threshold;
+
+if (delta < 0.0) {
+    // Disintegrated particle drift & shrink
+    vector wind = curlnoise(@P * 1.6 + set(0, @Time * 0.8, 0)) + set(0, 1.0, 0);
+    float age_past = clamp(-delta * 2.0, 0.0, 1.0);
+    @P += wind * (age_past * drift_force * 0.35);
+    @v = wind * drift_force;
+    @pscale = max(0.0, fit01(age_past, 0.06, 0.0));
+    @Alpha = 1.0 - age_past;
+    @Cd = lerp(set(1.0, 0.45, 0.05), set(0.15, 0.15, 0.18), age_past);
+    if (age_past >= 0.98) i@dead = 1;
+} else if (delta < edge_band) {
+    // Glowing disintegration seam
+    float edge_glow = 1.0 - (delta / max(0.001, edge_band));
+    @Cd = lerp(set(0.2, 0.2, 0.22), set(1.0, 0.65, 0.1), edge_glow);
+    @Alpha = 1.0;
+} else {
+    @Alpha = 1.0;
+}`;
+  }
+  // -------------------------------------------------------------------------
+  // 19. PORTAL / WORMHOLE / STARGATE / VORTEX RING
+  // -------------------------------------------------------------------------
+  else if (lower.includes('portal') || lower.includes('wormhole') || lower.includes('stargate') || lower.includes('ring vortex')) {
+    title = 'Arcane Swirling Portal & Ember Ring';
+    purpose = `Creates an animated swirling spark ring / wormhole portal for "${prompt}" with tangential sparks and concentric energy rings.`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Circle / Torus SOP + Scatter SOP'];
+    outputs = ['POP Solver / Copy to Points', 'Null SOP (OUT_PORTAL)'];
+    instructions = 'Circle SOP -> Scatter SOP -> Attribute Wrangle -> POP Solver or Trail SOP -> Null OUT.';
+    code = `// ${title} (Houdini SOP/POP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+float ring_r = chf("portal_radius");       // e.g. 2.5
+float spin_speed = chf("spin_speed");      // e.g. 5.5
+float ring_thick = chf("ring_thickness");  // e.g. 0.35
+float spark_eject = chf("spark_ejection"); // e.g. 1.8
+
+float angle = atan2(@P.y, @P.x) + @Time * spin_speed;
+float jitter = (rand(@ptnum) - 0.5) * ring_thick;
+float r = ring_r + jitter;
+
+vector tangent = normalize(set(-sin(angle), cos(angle), 0));
+vector radial = normalize(set(cos(angle), sin(angle), 0));
+vector turb = curlnoise(@P * 1.4 + set(0, 0, @Time)) * 0.35;
+
+@P = radial * r + set(0, 0, turb.z);
+@v = tangent * spin_speed * ring_r + radial * (rand(@ptnum + 19) * spark_eject) + turb;
+@pscale = fit01(rand(@ptnum + 7), 0.01, 0.055);
+@Cd = lerp(set(1.0, 0.35, 0.02), set(1.0, 0.88, 0.35), rand(@ptnum + 31));`;
+  }
+  // -------------------------------------------------------------------------
+  // 20. SPARKS / EMBERS / FIREFLIES / TRAILS
+  // -------------------------------------------------------------------------
+  else if (lower.includes('spark') || lower.includes('ember') || lower.includes('firefl') || lower.includes('swarm') || lower.includes('glow particle')) {
+    title = 'Rising Embers, Sparks & Buoyant Curl Swarm';
+    purpose = `Drives buoyant rising embers/sparks for "${prompt}" using curl-noise turbulence, drag, and thermal color cooling.`;
+    nodeType = 'POP Wrangle';
+    runOver = 'Points';
+    inputs = ['Scatter SOP -> POP Network'];
+    outputs = ['POP Solver', 'Null SOP (OUT_EMBERS)'];
+    instructions = 'Source Geometry -> Scatter SOP -> POP Network (POP Wrangle) -> Null OUT.';
+    code = `// ${title} (Houdini POP/SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+float rise_speed = chf("buoyancy_lift");     // e.g. 3.2
+float curl_amp = chf("turbulence_swirl");    // e.g. 2.4
+float curl_freq = chf("turbulence_freq");    // e.g. 0.75
+float flicker_spd = chf("flicker_speed");    // e.g. 8.0
+
+vector turb = curlnoise(@P * curl_freq + set(0, @Time * 0.6, float(@ptnum) * 0.01));
+vector buoyancy = set(0, rise_speed, 0);
+
+@force += (buoyancy + turb * curl_amp - @v * 0.35);
+@v += @force * @TimeInc;
+@P += @v * @TimeInc;
+
+float pulse = 0.5 + 0.5 * sin(@Time * flicker_spd + rand(@ptnum) * 6.283);
+float life_t = clamp(@age / max(0.1, @life), 0.0, 1.0);
+@pscale = fit01(rand(@ptnum + 11), 0.015, 0.05) * (1.0 - life_t * 0.7);
+@Cd = lerp(set(1.0, 0.92, 0.55), set(0.95, 0.25, 0.02), life_t) * (0.6 + pulse * 0.8);`;
+  }
+  // -------------------------------------------------------------------------
+  // 21. PLEXUS / CONSTELLATION / NETWORK LINKS
+  // -------------------------------------------------------------------------
+  else if (lower.includes('plexus') || lower.includes('network') || lower.includes('constellation') || lower.includes('connect near')) {
+    title = 'Procedural Plexus Nearest-Neighbor Web';
+    purpose = `Connects nearby points with glowing polyline edges for "${prompt}" using point cloud lookup (pcopen).`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Scatter / Point Cloud SOP'];
+    outputs = ['PolyWire SOP (Radius: @width)', 'Null SOP (OUT_PLEXUS)'];
+    instructions = 'Scatter SOP -> Attribute Wrangle -> PolyWire SOP or Render Curves -> Null OUT.';
+    code = `// ${title} (Houdini SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+float max_dist = chf("connection_radius");   // e.g. 1.5
+int max_links = chi("max_neighbors");        // e.g. 5
+float anim_amp = chf("drift_amplitude");     // e.g. 0.25
+float wire_w = chf("edge_thickness");        // e.g. 0.012
+
+@P += curlnoise(@P * 0.7 + set(0, @Time * 0.35, 0)) * anim_amp;
+
+int pts[] = nearpoints(0, @P, max_dist, max_links + 1);
+foreach (int nb; pts) {
+    if (nb <= @ptnum) continue;
+    vector p_nb = point(0, "P", nb);
+    float d = distance(@P, p_nb);
+    float fade = 1.0 - smooth(0.0, max_dist, d);
+    int prim = addprim(0, "polyline", @ptnum, nb);
+    setprimattrib(0, "Cd", prim, lerp(set(0.1, 0.45, 0.9), set(0.98, 0.71, 0.05), fade));
+}
+@width = wire_w;`;
+  }
+  // -------------------------------------------------------------------------
+  // 22. LAVA / MAGMA / GLOWING CRACKS / VOLCANO
+  // -------------------------------------------------------------------------
+  else if (lower.includes('lava') || lower.includes('magma') || lower.includes('volcan') || lower.includes('molten')) {
+    title = 'Molten Lava Flow & Cooling Crust Cracks';
+    purpose = `Generates viscous flowing magma with Worley cellular crust fissures and glowing incandescent cracks for "${prompt}".`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Grid / Terrain SOP'];
+    outputs = ['Normal SOP', 'Null SOP (OUT_LAVA)'];
+    instructions = 'Grid SOP -> Attribute Wrangle -> Normal SOP -> Null OUT.';
+    code = `// ${title} (Houdini SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+float flow_speed = chf("flow_speed");      // e.g. 0.4
+float crust_scale = chf("crust_scale");    // e.g. 2.2
+float crack_sharp = chf("crack_sharpness");// e.g. 4.0
+float height_disp = chf("crust_height");   // e.g. 0.25
+
+vector flow_p = @P + set(@Time * flow_speed, 0, sin(@P.x) * 0.2);
+float f1, f2;
+vector pos1, pos2;
+int seed1, seed2;
+onoise(flow_p * crust_scale);
+// Cellular Voronoi ridge distance for molten fissures
+float cell = clamp(pow(abs(noise(flow_p * crust_scale) - 0.5) * 2.0, crack_sharp), 0.0, 1.0);
+float heat = 1.0 - cell;
+
+@P.y += cell * height_disp;
+@heat = heat;
+@Cd = lerp(set(0.05, 0.04, 0.04), set(1.0, 0.42, 0.02), pow(heat, 1.4));
+if (heat > 0.78) @Cd = lerp(@Cd, set(1.0, 0.95, 0.4), (heat - 0.78) * 4.5);
+@N = normalize(@N);`;
+  }
+  // -------------------------------------------------------------------------
+  // 23. SNOW / FROST / ICE GROWTH
+  // -------------------------------------------------------------------------
+  else if (lower.includes('snow') || lower.includes('frost') || lower.includes('ice') || lower.includes('freez')) {
+    title = 'Directional Snow Accumulation & Crystalline Frost';
+    purpose = `Masks upward-facing surfaces with procedural noise for snow drift buildup and icy rim coloration for "${prompt}".`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['Any Geometry SOP'];
+    outputs = ['Normal SOP', 'Null SOP (OUT_SNOW)'];
+    instructions = 'Connect Geometry -> Attribute Wrangle -> Normal SOP -> Null OUT.';
+    code = `// ${title} (Houdini SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+vector snow_dir = normalize(chv("accumulation_dir")); // e.g. {0, 1, 0}
+float snow_depth = chf("snow_thickness");             // e.g. 0.18
+float slope_cutoff = chf("slope_threshold");          // e.g. 0.35
+float drift_noise = chf("drift_variation");           // e.g. 0.3
+
+float up_dot = dot(normalize(@N), snow_dir);
+float n = noise(@P * 2.5) * drift_noise;
+float mask = smooth(slope_cutoff, 0.9, up_dot + n);
+
+@P += snow_dir * (mask * snow_depth);
+@snow_mask = mask;
+@Cd = lerp(set(0.18, 0.2, 0.24), set(0.92, 0.96, 1.0), mask);
+@N = normalize(@N);`;
+  }
+  // -------------------------------------------------------------------------
+  // 24. FERROFLUID / MAGNETIC SPIKES
+  // -------------------------------------------------------------------------
+  else if (lower.includes('ferrofluid') || lower.includes('magnet') || lower.includes('spike')) {
+    title = 'Magnetic Ferrofluid & Rosensweig Spikes';
+    purpose = `Deforms surface into oscillating magnetic Rosensweig peaks oriented toward a magnetic pole for "${prompt}".`;
+    nodeType = 'Attribute Wrangle';
+    runOver = 'Points';
+    inputs = ['High-Res Sphere / Grid SOP'];
+    outputs = ['Normal SOP', 'Null SOP (OUT_FERROFLUID)'];
+    instructions = 'Subdivided Sphere/Grid SOP -> Attribute Wrangle -> Normal SOP -> Null OUT.';
+    code = `// ${title} (Houdini SOP Wrangle)
+// Prompt: ${prompt}
+// Run Over: Points
+
+vector magnet_pos = chv("magnet_center");   // e.g. {0, 2, 0}
+float spike_freq = chf("spike_frequency");  // e.g. 6.5
+float spike_amp = chf("spike_height");      // e.g. 0.45
+float field_radius = chf("field_radius");   // e.g. 3.5
+
+float d = distance(@P, magnet_pos);
+float mag_mask = 1.0 - smooth(0.0, field_radius, d);
+float field = pow(max(0.0, sin(@P.x * spike_freq + @Time * 2.0) * cos(@P.z * spike_freq)), 2.0);
+vector pull_dir = normalize(magnet_pos - @P + @N * 0.5);
+
+@P += pull_dir * (field * mag_mask * spike_amp);
+@Cd = lerp(set(0.03, 0.03, 0.04), set(0.18, 0.22, 0.28), field * mag_mask);
+@N = normalize(@N + pull_dir * field * 0.5);`;
+  }
+  // -------------------------------------------------------------------------
+  // 25. GENERAL SMART RETRIEVAL & COMPOSABLE CUSTOM SYNTHESIS ENGINE
+  // Combines SQLite library matches AND dynamic prompt trait synthesis!
   // -------------------------------------------------------------------------
   else {
     let dbMatch = null;
@@ -1341,55 +1657,119 @@ for (int i = 0; i <= num_pts; i++) {
       dbMatch = await findBestDatabaseRecipe(prompt);
     } catch (e) {}
 
-    if (dbMatch && dbMatch.code && dbMatch.code.length > 30) {
-      title = `${capitalizeWords(prompt.slice(0, 32))} Wrangle`;
-      purpose = `Synthesized ${dbMatch.category} wrangle matching: "${prompt}"`;
+    // Inspect prompt traits to synthesize tailored custom VEX logic even for brand-new prompts
+    const wantsParticles = lower.includes('particle') || lower.includes('pop') || lower.includes('emit') || lower.includes('dust') || lower.includes('swarm') || lower.includes('trail');
+    const wantsSpiral = lower.includes('spiral') || lower.includes('twist') || lower.includes('vortex') || lower.includes('swirl') || lower.includes('spin') || lower.includes('orbit') || lower.includes('rotat');
+    const wantsWave = lower.includes('wave') || lower.includes('sine') || lower.includes('oscillat') || lower.includes('bounce') || lower.includes('float') || lower.includes('hover');
+    const wantsColor = lower.includes('color') || lower.includes('rainbow') || lower.includes('gradient') || lower.includes('glow') || lower.includes('neon') || lower.includes('heat') || lower.includes('hue');
+    const wantsRadial = lower.includes('explod') || lower.includes('radial') || lower.includes('burst') || lower.includes('expand') || lower.includes('push') || lower.includes('blast');
+    const wantsNoise = lower.includes('noise') || lower.includes('turbulen') || lower.includes('organic') || lower.includes('curl') || lower.includes('chaotic') || lower.includes('displac') || lower.includes('random');
+
+    // Only use DB match directly if it shares meaningful keywords with the prompt
+    const promptKeywords = lower.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 3);
+    const dbTitleLower = (dbMatch?.title || '').toLowerCase();
+    const hasStrongDbOverlap = dbMatch && dbMatch.code && promptKeywords.some((kw) => dbTitleLower.includes(kw));
+
+    if (hasStrongDbOverlap && !wantsSpiral && !wantsWave && !wantsRadial) {
+      title = `${capitalizeWords(prompt.slice(0, 36))} Wrangle`;
+      purpose = `Custom VEX synthesized for: "${prompt}" (matched recipe: ${dbMatch.title})`;
       nodeType = dbMatch.node_type || 'Attribute Wrangle';
       runOver = dbMatch.run_over || 'Points';
       inputs = dbMatch.inputs || ['Input Geometry'];
       outputs = dbMatch.outputs || ['Normal SOP', 'Null SOP (OUT_FINAL)'];
       instructions = dbMatch.instructions || `Connect Input Geometry into ${nodeType}.`;
-      code = `// ${title} (${dbMatch.context} Wrangle)
-// Synthesized from VEX 10K+ Library for: "${prompt}"
+      code = `// ${title} (${dbMatch.context || 'SOPs'} Wrangle)
+// Prompt: "${prompt}"
 // Run Over: ${runOver}
 
 ${dbMatch.code}`;
     } else {
-      title = `${capitalizeWords(prompt.slice(0, 32))} Wrangle`;
-      purpose = `Procedural parametric VEX algorithm implementing: ${prompt}`;
-      nodeType = 'Attribute Wrangle';
+      title = `${capitalizeWords(prompt.slice(0, 36))} FX`;
+      purpose = `Custom procedural VEX algorithm synthesized for: "${prompt}"`;
+      nodeType = wantsParticles ? 'POP Wrangle' : 'Attribute Wrangle';
       runOver = 'Points';
 
       let baseShape = 'Input Geometry';
       if (lower.includes('tube') || lower.includes('cylinder')) baseShape = 'Tube SOP';
-      else if (lower.includes('sphere') || lower.includes('ball')) baseShape = 'Sphere SOP';
-      else if (lower.includes('torus') || lower.includes('donut')) baseShape = 'Torus SOP';
-      else if (lower.includes('grid') || lower.includes('plane')) baseShape = 'Grid SOP';
+      else if (lower.includes('sphere') || lower.includes('ball') || lower.includes('orb')) baseShape = 'Sphere SOP';
+      else if (lower.includes('torus') || lower.includes('ring')) baseShape = 'Torus SOP';
+      else if (lower.includes('grid') || lower.includes('plane') || lower.includes('ground')) baseShape = 'Grid SOP';
 
-      inputs = [`${baseShape} (Input 0)`];
-      outputs = ['Normal SOP', 'Null SOP (OUT_GEO)'];
-      instructions = `Connect ${baseShape} into Input 0 of Attribute Wrangle. Parameters exposed on UI.`;
+      inputs = wantsParticles ? [`${baseShape} -> Scatter SOP -> POP Network`] : [`${baseShape} (Input 0)`];
+      outputs = [wantsParticles ? 'POP Solver' : 'Normal SOP', 'Null SOP (OUT_CUSTOM_FX)'];
+      instructions = `Connect ${inputs[0]} into ${nodeType} (Run Over: Points). Adjust generated spare sliders in Houdini.`;
 
-      code = `// ${title} (SOPs Wrangle)
-// Run Over: Points
-// Prompt: ${prompt}
+      const paramDecls = [
+        `float effect_intensity = chf("effect_intensity"); // Overall strength (e.g. 1.0)`,
+        `float anim_speed = chf("anim_speed");             // Time animation rate (e.g. 1.5)`,
+        `vector center = chv("effect_center");             // Pivot origin {0, 0, 0}`,
+      ];
+      const steps = [
+        `vector rel_p = @P - center;`,
+        `float dist = length(rel_p);`,
+        `vector dir = dist > 0.0001 ? normalize(rel_p) : {0, 1, 0};`,
+        `vector total_delta = {0, 0, 0};`,
+      ];
 
-float intensity = chf("intensity");
-float speed = chf("speed");
-vector freq = chv("frequency");
-vector offset = chv("offset");
+      if (wantsSpiral) {
+        paramDecls.push(`float twist_rate = chf("twist_rate"); // Helical/vortex twist (e.g. 2.5)`);
+        steps.push(`// 1. Vortex / Spiral Angular Transform`);
+        steps.push(`float angle = atan2(rel_p.z, rel_p.x) + (rel_p.y * twist_rate + @Time * anim_speed);`);
+        steps.push(`float r_xz = length(set(rel_p.x, 0, rel_p.z));`);
+        steps.push(`vector spun = set(cos(angle) * r_xz, rel_p.y, sin(angle) * r_xz);`);
+        steps.push(`total_delta += (spun - rel_p) * clamp(effect_intensity, 0.0, 2.0);`);
+      }
 
-// 1. Spatio-temporal evaluation
-vector eval_pos = (@P - offset) * freq + set(0, @Time * speed, 0);
-vector noise_val = curlnoise(eval_pos);
+      if (wantsWave) {
+        paramDecls.push(`float wave_freq = chf("wave_frequency"); // Spatial frequency (e.g. 4.0)`);
+        steps.push(`// ${wantsSpiral ? '2' : '1'}. Harmonic Wave / Pulse Modulation`);
+        steps.push(`float wave_val = sin(dist * wave_freq - @Time * anim_speed);`);
+        steps.push(`total_delta += @N * (wave_val * 0.35 * effect_intensity);`);
+      }
 
-// 2. Controlled procedural modulation
-float weight = clamp(length(noise_val), 0.0, 1.0);
-@P += noise_val * intensity;
+      if (wantsRadial) {
+        paramDecls.push(`float radial_force = chf("radial_force"); // Outward burst (e.g. 1.5)`);
+        steps.push(`// Radial Expansion / Burst Impulse`);
+        steps.push(`float burst = (0.5 + 0.5 * sin(@Time * anim_speed)) * radial_force * effect_intensity;`);
+        steps.push(`total_delta += dir * burst;`);
+      }
 
-// 3. Normal recalculation and amber diagnostic coloration
-@N = normalize(@N + noise_val * 0.5);
-@Cd = lerp(set(0.08, 0.08, 0.08), set(0.98, 0.71, 0.05), weight);`;
+      if (wantsNoise || (!wantsSpiral && !wantsWave && !wantsRadial)) {
+        paramDecls.push(`float noise_freq = chf("noise_frequency"); // Curl spatial scale (e.g. 1.8)`);
+        steps.push(`// Curl-Noise Organic Motion Field`);
+        steps.push(`vector c_noise = curlnoise((@P * noise_freq) + set(0, @Time * anim_speed * 0.4, 0));`);
+        steps.push(`total_delta += c_noise * (0.45 * effect_intensity);`);
+      }
+
+      if (wantsParticles) {
+        steps.push(`// Drive POP Particle Velocity & Scale`);
+        steps.push(`@force += total_delta * 8.0;`);
+        steps.push(`@v += total_delta * anim_speed * @TimeInc;`);
+        steps.push(`@P += @v * @TimeInc;`);
+        steps.push(`@pscale = fit01(rand(@ptnum), 0.015, 0.06) * max(0.2, effect_intensity);`);
+      } else {
+        steps.push(`// Apply Computed Procedural Deformation`);
+        steps.push(`@P += total_delta;`);
+        steps.push(`@N = normalize(@N + total_delta * 0.35);`);
+      }
+
+      if (wantsColor || lower.includes('hsv') || lower.includes('rainbow')) {
+        steps.push(`// Dynamic Hue / Energy Gradient (@Cd)`);
+        steps.push(`float color_t = clamp(length(total_delta) * 1.6, 0.0, 1.0);`);
+        steps.push(`@Cd = hsvtorgb(set(frac(color_t * 0.65 + @Time * 0.1), 0.9, 0.35 + color_t * 0.65));`);
+      } else {
+        steps.push(`// Diagnostic Intensity Ramp (@Cd)`);
+        steps.push(`float mask = clamp(length(total_delta) * 1.5, 0.0, 1.0);`);
+        steps.push(`@Cd = lerp(set(0.1, 0.12, 0.16), set(0.98, 0.71, 0.05), mask);`);
+      }
+
+      code = `// ${title} (${nodeType})
+// Custom Synthesized VEX for: "${prompt}"
+// Run Over: ${runOver}
+
+${paramDecls.join('\n')}
+
+${steps.join('\n')}`;
     }
   }
 
