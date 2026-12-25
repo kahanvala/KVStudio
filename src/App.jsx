@@ -1,4 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
+
+class WorkspaceErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ padding: 24, color: '#f87171', backgroundColor: '#0b0b0e', height: '100%', fontFamily: 'monospace' }}>
+          <h3 style={{ color: '#fab50d', marginBottom: 8 }}>KV Studio Workspace Error</h3>
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{String(this.state.error?.stack || this.state.error)}</pre>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { PromptSection } from './components/PromptSection';
@@ -519,12 +540,14 @@ export function App() {
           {/* Tab 1: Procedural Canvas for Houdini */}
           {activeTab.type === 'canvas' && (
             <div style={{ flex: 1, width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
-              <CanvasView
-                canvasData={canvasData}
-                onUpdateCanvas={handleUpdateCanvas}
-                onSendToGenerator={handleSendCodeToGenerator}
-                showToast={showToast}
-              />
+              <WorkspaceErrorBoundary>
+                <CanvasView
+                  canvasData={canvasData}
+                  onUpdateCanvas={handleUpdateCanvas}
+                  onSendToGenerator={handleSendCodeToGenerator}
+                  showToast={showToast}
+                />
+              </WorkspaceErrorBoundary>
             </div>
           )}
 

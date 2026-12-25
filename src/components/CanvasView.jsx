@@ -262,26 +262,6 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
     );
   }, []);
 
-  const startResize = useCallback(
-    (type, id, dir, origX, origY, origW, origH, e) => {
-      e.stopPropagation();
-      pushUndo();
-      const world = screenToWorld(e.clientX, e.clientY);
-      setResizingEntity({
-        type,
-        id,
-        dir,
-        startWorldX: world.x,
-        startWorldY: world.y,
-        origX,
-        origY,
-        origW,
-        origH,
-      });
-    },
-    [pushUndo, screenToWorld]
-  );
-
   // History stack for Undo / Redo
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
@@ -357,6 +337,26 @@ export function CanvasView({ canvasData, onUpdateCanvas, showToast }) {
       };
     },
     [pan, zoom]
+  );
+
+  const startResize = useCallback(
+    (type, id, dir, origX, origY, origW, origH, e) => {
+      e.stopPropagation();
+      pushUndo();
+      const world = screenToWorld(e.clientX, e.clientY);
+      setResizingEntity({
+        type,
+        id,
+        dir,
+        startWorldX: world.x,
+        startWorldY: world.y,
+        origX,
+        origY,
+        origW,
+        origH,
+      });
+    },
+    [pushUndo, screenToWorld]
   );
 
   // Global Keyboard Shortcuts
